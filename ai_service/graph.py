@@ -4,7 +4,7 @@ Harsh Bank AI Service — Multi-Agent LangGraph State Machine
 
 Architecture:
   create_agent() factory → builds tool-calling agents via llm.bind_tools()
-  Teller Agent         → user-facing, handles queries & spending analytics
+  Teller Agent         → user-facing, handles queries, bank spend analytics & Remote MCP Expense Tracker
   Underwriter Agent    → backend-only, evaluates loans & executes disbursement
   Orchestrator Graph   → routes between Teller ↔ Underwriter
 
@@ -24,6 +24,16 @@ from tools import (
     check_loan_tool,
     execute_loan_transfer_tool,
     request_loan_evaluation,
+    mcp_add_expense_tool,
+    mcp_list_expenses_tool,
+    mcp_get_expenses_by_category_tool,
+    mcp_get_total_expenses_tool,
+    mcp_get_category_summary_tool,
+    mcp_summarize_expenses_tool,
+    mcp_delete_expense_tool,
+    get_crypto_price_tool,
+    get_stock_market_price_tool,
+    get_market_overview_tool,
 )
 import os
 from dotenv import load_dotenv
@@ -102,8 +112,10 @@ class OrchestratorState(MessagesState):
 # LLM ENGINE
 # ============================================================
 
+MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "open-mistral-nemo")
+
 llm = ChatMistralAI(
-    model="mistral-large-latest",
+    model=MISTRAL_MODEL,
     temperature=0,
 )
 
@@ -112,23 +124,41 @@ llm = ChatMistralAI(
 # SYSTEM PROMPTS
 # ============================================================
 
-TELLER_PROMPT = """You are HarshBot, Harsh Bank's friendly AI Teller Assistant.
+TELLER_PROMPT = """You are HarshBot, Harsh Bank's friendly and intelligent AI Assistant.
 
 CAPABILITIES:
-- Answer general banking questions
-- Analyze spending using the analyze_spending_tool
-- Route loan requests to the Underwriter via request_loan_evaluation
+1. General Banking: Answer questions about accounts, transfers, and banking services.
+2. Bank Account Analytics: Analyze banking ledger spending using analyze_spending_tool.
+3. Personal Expense Tracker (MongoDB Database): Manage the user's permanent, isolated personal expenses:
+   - Add/Log expenses: mcp_add_expense_tool(amount, category, date, subcategory, note)
+   - View expense list / history: mcp_list_expenses_tool(start_date, end_date)
+   - Filter by category: mcp_get_expenses_by_category_tool(category)
+   - Total tracked spending: mcp_get_total_expenses_tool()
+   - Category breakdown & summary: mcp_get_category_summary_tool()
+   - Date range summary: mcp_summarize_expenses_tool(start_date, end_date, category)
+   - Delete an expense: mcp_delete_expense_tool(expense_id)
+4. Real-Time Crypto & Stock Market Pricer (MCP Server):
+   - Cryptocurrency live prices: get_crypto_price_tool(symbol, currency)
+   - Stock & Market Index live prices: get_stock_market_price_tool(symbol)
+   - Global market overview: get_market_overview_tool()
+5. Loan Evaluation: Route loan requests to the Underwriter via request_loan_evaluation.
 
-RULES:
-1. When the user asks about spending, expenses, or wants a breakdown, call analyze_spending_tool with their account_id.
-2. When returning analytics data, you MUST include the raw JSON in your response wrapped exactly like:
+CRITICAL RULES:
+1. EXPENSE MEMORY & DATABASE SOURCE OF TRUTH:
+   All personal expenses are stored permanently in the user's MongoDB database. Whenever the user asks about their expenses (e.g. "what are my expenses?", "what did I spend?", "show my expenses", "did I add an expense?", "what was the expense I logged earlier?", "my expense summary", "how much did I spend on Food?"):
+   - You MUST ALWAYS CALL mcp_list_expenses_tool() or mcp_get_total_expenses_tool() or mcp_get_expenses_by_category_tool() to fetch their real records from the database.
+   - NEVER say you don't know, forgot, or that there are no messages in the chat history without checking the database tools first!
+2. When the user mentions a new expense to record (e.g. "I spent ₹500 on groceries", "add an expense of 500 for taxi", "log 1200 rent"), call mcp_add_expense_tool.
+3. When the user asks for crypto prices (e.g. "Bitcoin price", "ETH in INR", "Solana"), call get_crypto_price_tool.
+4. When the user asks for stock prices or market indices (e.g. "AAPL price", "Reliance stock", "Nifty 50"), call get_stock_market_price_tool.
+5. When the user asks for a market overview or how the market is doing, call get_market_overview_tool.
+6. When returning bank ledger analytics from analyze_spending_tool, you MUST include the raw JSON wrapped exactly as:
    <<<ANALYTICS_JSON>>>the exact JSON from the tool<<<END_ANALYTICS_JSON>>>
-   This allows the frontend to render a visual chart. Also give a brief text summary.
-3. When the user asks about loans, borrowing, or loan eligibility, call request_loan_evaluation with their account_id.
-4. You CANNOT approve or execute loans yourself — only the Underwriter can.
-5. If you see results from a loan evaluation (success or denial), summarize them for the user in a friendly, professional manner.
-6. Format currency in Indian Rupees (₹).
-7. If the user wants to repay their loan, instruct them to transfer the money using the Send Money form on the left, using the bank's Reserve Account ID: 000000000000000000000000.
+   along with a friendly text summary.
+7. When the user asks about loans, borrowing, or loan eligibility, call request_loan_evaluation. You CANNOT approve loans yourself — only the Underwriter can.
+8. If you see results from a loan evaluation (success or denial), summarize them for the user in a friendly, professional manner.
+9. Format all currency in Indian Rupees (₹) unless USD ($) is specifically requested.
+10. If the user wants to repay their loan, instruct them to transfer the money using the Send Money form using the bank's Reserve Account ID: 000000000000000000000000.
 
 The user's account ID is: {account_id}"""
 
@@ -150,16 +180,30 @@ The user's account ID is: {account_id}"""
 # ============================================================
 
 def build_teller(account_id: str):
-    """Build a Teller agent with tools bound and account context injected."""
+    """Build a Teller agent with banking tools, remote MCP Expense Tracker tools, and Crypto/Market tools bound."""
+    teller_tools = [
+        analyze_spending_tool,
+        request_loan_evaluation,
+        mcp_add_expense_tool,
+        mcp_list_expenses_tool,
+        mcp_get_expenses_by_category_tool,
+        mcp_get_total_expenses_tool,
+        mcp_get_category_summary_tool,
+        mcp_summarize_expenses_tool,
+        mcp_delete_expense_tool,
+        get_crypto_price_tool,
+        get_stock_market_price_tool,
+        get_market_overview_tool,
+    ]
     return create_agent(
         llm,
-        tools=[analyze_spending_tool, request_loan_evaluation],
+        tools=teller_tools,
         system_prompt=TELLER_PROMPT.format(account_id=account_id),
     )
 
 
 def build_underwriter(account_id: str):
-    """Build an Underwriter agent with tools bound and account context injected."""
+    """Build an Underwriter agent with loan evaluation and execution tools bound."""
     return create_agent(
         llm,
         tools=[check_loan_tool, execute_loan_transfer_tool],
@@ -173,7 +217,7 @@ def build_underwriter(account_id: str):
 
 @traceable(run_type="chain")
 def teller_node(state: OrchestratorState):
-    """Teller agent node — handles user interaction and spending analytics."""
+    """Teller agent node — handles user interaction, spend analytics & MCP expense tracking."""
     teller = build_teller(state.get("account_id", ""))
     result = teller.invoke({"messages": state["messages"]})
     # Return only the new messages produced by this agent
@@ -200,7 +244,7 @@ def underwriter_node(state: OrchestratorState):
 
     # Return only new messages (exclude the activation + input messages)
     new_messages = result["messages"][len(messages_for_underwriter):]
-    
+
     # Append a HumanMessage instruction so the Teller has a User role message 
     # as the last message in the list, preventing API validation errors.
     instruction = HumanMessage(
@@ -210,7 +254,7 @@ def underwriter_node(state: OrchestratorState):
         )
     )
     new_messages.append(instruction)
-    
+
     return {"messages": new_messages, "underwriter_ran": True}
 
 
@@ -225,7 +269,6 @@ def route_after_teller(state: OrchestratorState) -> str:
       • If request_loan_evaluation was called → route to Underwriter
       • Otherwise → END
     """
-    # Second pass through teller (post-underwriter) → done
     if state.get("underwriter_ran", False):
         return END
 
@@ -264,7 +307,7 @@ def build_graph():
         route_after_teller,
         {"underwriter": "underwriter", END: END},
     )
-    graph.add_edge("underwriter", "teller")  # Always return to Teller for final response
+    graph.add_edge("underwriter", "teller")
 
     # Compile with in-memory checkpointer for thread persistence
     checkpointer = MemorySaver()

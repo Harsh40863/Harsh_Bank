@@ -149,12 +149,41 @@ async function initApp() {
     }
 }
 
+function resetChatUI() {
+    const container = document.getElementById("chatMessages");
+    if (!container) return;
+    const userName = currentUser ? currentUser.name : "there";
+    container.innerHTML = `
+        <div class="chat-bubble bot-bubble">
+            <p>Hello <strong>${userName}</strong>! I'm <strong>HarshBot</strong>, your AI banking assistant. I can track your personal expenses in your isolated database, analyze bank spending, fetch live crypto & stock market prices, or check loan eligibility. How can I help you today?</p>
+        </div>
+    `;
+    container.scrollTop = 0;
+}
+
+function loadUserChatHistory(userId) {
+    const container = document.getElementById("chatMessages");
+    if (!container) return;
+    const history = JSON.parse(localStorage.getItem(`chat_history_${userId}`) || "[]");
+    if (history.length > 0) {
+        container.innerHTML = "";
+        history.forEach(item => {
+            renderChatMessage(item.role, item.content, false);
+        });
+    } else {
+        resetChatUI();
+    }
+}
+
 function clearLocalSession() {
     currentUser = null;
     activeAccounts = [];
+    chatThreadId = null;
     document.getElementById("accountsList").innerHTML = "";
     document.getElementById("txFromAccount").innerHTML = `<option value="" disabled selected>Select source account</option>`;
     localStorage.removeItem("banking_user");
+    const container = document.getElementById("chatMessages");
+    if (container) container.innerHTML = "";
     showAuth();
 }
 
@@ -169,6 +198,16 @@ function showDashboard() {
     document.getElementById("dashboardView").classList.add("active");
     document.getElementById("userProfileNav").style.display = "flex";
     
+    // Setup user-isolated persistent chat state
+    const userId = currentUser._id || currentUser.id || "user";
+    let savedThread = localStorage.getItem(`chat_thread_${userId}`);
+    if (!savedThread) {
+        savedThread = `user_${userId}_thread`;
+        localStorage.setItem(`chat_thread_${userId}`, savedThread);
+    }
+    chatThreadId = savedThread;
+    loadUserChatHistory(userId);
+
     // Update headers and profile details
     document.getElementById("navUserName").textContent = currentUser.name;
     document.getElementById("sidebarName").textContent = currentUser.name;
@@ -405,15 +444,45 @@ function setupEventHandlers() {
         await sendChatMessage(message);
     });
 
-    // 10. Quick Action — Smart Spend Analytics
-    document.getElementById("btnAnalytics").addEventListener("click", () => {
-        sendChatMessage("Give me a breakdown of my expenses this month");
-    });
+    // 10. Quick Action — Bank Spend Analytics
+    const btnAnalytics = document.getElementById("btnAnalytics");
+    if (btnAnalytics) {
+        btnAnalytics.addEventListener("click", () => {
+            sendChatMessage("Give me a breakdown of my expenses this month");
+        });
+    }
 
-    // 11. Quick Action — Check Loan Eligibility
-    document.getElementById("btnLoanCheck").addEventListener("click", () => {
-        sendChatMessage("Am I eligible for a loan?");
-    });
+    // 11. Quick Action — Expense Tracker Summary (MCP)
+    const btnExpenseSummary = document.getElementById("btnExpenseSummary");
+    if (btnExpenseSummary) {
+        btnExpenseSummary.addEventListener("click", () => {
+            sendChatMessage("Show my personal expense tracker category summary");
+        });
+    }
+
+    // 12. Quick Action — Total Tracked Spending (MCP)
+    const btnTotalExpenses = document.getElementById("btnTotalExpenses");
+    if (btnTotalExpenses) {
+        btnTotalExpenses.addEventListener("click", () => {
+            sendChatMessage("What is my total tracked expenses in the expense tracker?");
+        });
+    }
+
+    // 13. Quick Action — Market & Crypto Overview (MCP)
+    const btnMarketOverview = document.getElementById("btnMarketOverview");
+    if (btnMarketOverview) {
+        btnMarketOverview.addEventListener("click", () => {
+            sendChatMessage("Give me a live market and crypto overview");
+        });
+    }
+
+    // 14. Quick Action — Check Loan Eligibility
+    const btnLoanCheck = document.getElementById("btnLoanCheck");
+    if (btnLoanCheck) {
+        btnLoanCheck.addEventListener("click", () => {
+            sendChatMessage("Am I eligible for a loan?");
+        });
+    }
 
     // 12. Admin Grant Loan Form Submit
     const adminGrantForm = document.getElementById("adminGrantLoanForm");
@@ -499,7 +568,7 @@ async function fetchUserAccounts() {
         for (const account of activeAccounts) {
             let balance = 0;
             try {
-                const balData = await apiRequest(\`/api/accounts/\${account._id}/balance\`, "GET");
+                const balData = await apiRequest(`/api/accounts/${account._id}/balance`, "GET");
                 balance = balData.balance;
             } catch (err) {
                 console.error("Error loading balance for account:", account._id, err);
@@ -510,16 +579,16 @@ async function fetchUserAccounts() {
             card.className = "account-card";
             card.innerHTML = `
                 <div class="account-card-header">
-                    <span class="label">\${account.currency} Checking</span>
-                    <span class="badge badge-\${account.status}">\${account.status}</span>
+                    <span class="label">${account.currency} Checking</span>
+                    <span class="badge badge-${account.status}">${account.status}</span>
                 </div>
                 <div class="account-card-body">
-                    <h2>₹\${balance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</h2>
+                    <h2>₹${balance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</h2>
                 </div>
                 <div class="account-card-footer">
                     <div class="account-id-wrap">
-                        <span class="account-id">\${account._id}</span>
-                        <button class="btn-copy" data-id="\${account._id}" title="Copy Account ID">📋</button>
+                        <span class="account-id">${account._id}</span>
+                        <button class="btn-copy" data-id="${account._id}" title="Copy Account ID">📋</button>
                     </div>
                 </div>
             `;
@@ -530,7 +599,7 @@ async function fetchUserAccounts() {
             if (account.status === "active") {
                 const option = document.createElement("option");
                 option.value = account._id;
-                option.textContent = \`Account: \${account._id.substring(0, 8)}... (₹\${balance.toLocaleString('en-IN')})\`;
+                option.textContent = `Account: ${account._id.substring(0, 8)}... (₹${balance.toLocaleString('en-IN')})`;
                 fromSelect.appendChild(option);
             }
         }
@@ -541,7 +610,7 @@ async function fetchUserAccounts() {
                 e.stopPropagation();
                 const accId = btn.getAttribute("data-id");
                 navigator.clipboard.writeText(accId).then(() => {
-                    showToast("Copied to Clipboard", \`Account ID \${accId.substring(0, 8)}... copied.\`, "info");
+                    showToast("Copied to Clipboard", `Account ID ${accId.substring(0, 8)}... copied.`, "info");
                 });
             });
         });
@@ -550,7 +619,7 @@ async function fetchUserAccounts() {
         listEl.innerHTML = `
             <div class="empty-state">
                 <p class="error-text">Failed to retrieve accounts</p>
-                <p class="subtitle">\${err.message}</p>
+                <p class="subtitle">${err.message}</p>
             </div>
         `;
         throw err;
@@ -577,7 +646,7 @@ async function sendChatMessage(message) {
     const typingEl = renderTypingIndicator();
 
     try {
-        const response = await fetch(\`\${AI_SERVICE_URL}/chat\`, {
+        const response = await fetch(`${AI_SERVICE_URL}/chat`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -594,7 +663,7 @@ async function sendChatMessage(message) {
         if (typingEl && typingEl.parentNode) typingEl.remove();
 
         if (!response.ok) {
-            renderChatMessage("bot", \`Error: \${data.detail || "AI service unavailable."}\`);
+            renderChatMessage("bot", `Error: ${data.detail || "AI service unavailable."}`);
             return;
         }
 
@@ -623,23 +692,32 @@ async function sendChatMessage(message) {
     }
 }
 
-function renderChatMessage(role, content) {
+function renderChatMessage(role, content, save = true) {
     const container = document.getElementById("chatMessages");
+    if (!container) return;
     const bubble = document.createElement("div");
-    bubble.className = \`chat-bubble \${role === "user" ? "user-bubble" : "bot-bubble"}\`;
-    bubble.innerHTML = \`<p>\${formatChatContent(content)}</p>\`;
+    bubble.className = `chat-bubble ${role === "user" ? "user-bubble" : "bot-bubble"}`;
+    bubble.innerHTML = `<p>${formatChatContent(content)}</p>`;
     container.appendChild(bubble);
     container.scrollTop = container.scrollHeight;
+
+    if (save && currentUser) {
+        const userId = currentUser._id || currentUser.id || "user";
+        const history = JSON.parse(localStorage.getItem(`chat_history_${userId}`) || "[]");
+        history.push({ role, content });
+        if (history.length > 50) history.splice(0, history.length - 50);
+        localStorage.setItem(`chat_history_${userId}`, JSON.stringify(history));
+    }
 }
 
 function formatChatContent(text) {
     if (!text) return "";
     // Convert markdown-style bold
-    let formatted = text.replace(/\\*\\*(.*?)\\*\\*/g, "<strong>$1</strong>");
+    let formatted = text.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
     // Convert newlines to <br>
-    formatted = formatted.replace(/\\n/g, "<br>");
+    formatted = formatted.replace(/\n/g, "<br>");
     // Convert ₹ amounts to styled spans
-    formatted = formatted.replace(/₹([\\d,]+)/g, '<span style="color: var(--success); font-weight: 700;">₹$1</span>');
+    formatted = formatted.replace(/₹([\d,]+)/g, '<span style="color: var(--success); font-weight: 700;">₹$1</span>');
     return formatted;
 }
 
@@ -648,7 +726,7 @@ function renderTypingIndicator() {
     const bubble = document.createElement("div");
     bubble.className = "chat-bubble bot-bubble";
     bubble.id = "typingIndicator";
-    bubble.innerHTML = \`<div class="typing-indicator"><span></span><span></span><span></span></div>\`;
+    bubble.innerHTML = `<div class="typing-indicator"><span></span><span></span><span></span></div>`;
     container.appendChild(bubble);
     container.scrollTop = container.scrollHeight;
     return bubble;
@@ -660,7 +738,7 @@ function renderSpendingChart(data) {
     chartWrapper.className = "chart-container";
 
     const canvas = document.createElement("canvas");
-    const chartId = \`chart-\${Date.now()}\`;
+    const chartId = `chart-${Date.now()}`;
     canvas.id = chartId;
     chartWrapper.appendChild(canvas);
     container.appendChild(chartWrapper);
@@ -711,7 +789,7 @@ function renderSpendingChart(data) {
                     bodyFont: { family: "Plus Jakarta Sans" },
                     callbacks: {
                         label: function(context) {
-                            return \` ₹\${context.parsed.toLocaleString("en-IN")}\`;
+                            return ` ₹${context.parsed.toLocaleString("en-IN")}`;
                         },
                     },
                 },
@@ -761,11 +839,11 @@ async function fetchLoansDisbursed() {
         // Update stats
         const totalDisbursed = loans.reduce((sum, loan) => sum + (loan.ammount || 0), 0);
         document.getElementById("statTotalDisbursed").textContent =
-            \`₹\${totalDisbursed.toLocaleString("en-IN", { minimumFractionDigits: 2 })}\`;
+            `₹${totalDisbursed.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
         document.getElementById("statTotalLoans").textContent = loans.length.toString();
 
         if (loans.length === 0) {
-            tbody.innerHTML = \`<tr><td colspan="5" class="empty-table">No loan disbursements recorded yet.</td></tr>\`;
+            tbody.innerHTML = `<tr><td colspan="5" class="empty-table">No loan disbursements recorded yet.</td></tr>`;
             return;
         }
 

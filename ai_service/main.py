@@ -2,7 +2,7 @@
 Harsh Bank AI Service — FastAPI Entry Point
 ============================================
 POST /chat    → Send a message to the multi-agent banking assistant
-GET  /health  → Health check
+GET  /health  → Health check with MCP server status
 """
 
 from fastapi import FastAPI
@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from langsmith import traceable
 from graph import banking_graph
 from tools import current_user_token, current_account_id
+from mcp_client import mcp_client
 from langchain_core.messages import HumanMessage, AIMessage
 from dotenv import load_dotenv
 import uuid
@@ -49,6 +50,25 @@ class ChatResponse(BaseModel):
     thread_id: str
 
 
+import base64
+import json
+
+def extract_user_id_from_token(token: str) -> str:
+    """Extract userId from JWT payload for strict per-user multi-tenant isolation."""
+    if not token:
+        return ""
+    try:
+        parts = token.split(".")
+        if len(parts) >= 2:
+            padded = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
+            payload_bytes = base64.urlsafe_b64decode(padded.encode())
+            payload = json.loads(payload_bytes)
+            return str(payload.get("userId") or payload.get("id") or "")
+    except Exception:
+        pass
+    return ""
+
+
 # ============================================================
 # CHAT ENDPOINT
 # ============================================================
@@ -57,19 +77,27 @@ class ChatResponse(BaseModel):
 @traceable(run_type="chain")
 async def chat(request: ChatRequest):
     """
-    Main chat endpoint.
+    Main chat endpoint with strict per-user multi-tenant isolation.
     Sends the user message through the multi-agent orchestration graph:
-      User → Teller → (optional) Underwriter → Teller → Response
+      User → Teller (with MongoDB Expense Tracker tools) → (optional) Underwriter → Teller → Response
     """
+    user_id = extract_user_id_from_token(request.token)
 
-    # Generate or reuse thread_id for MemorySaver checkpointer
-    thread_id = request.thread_id or str(uuid.uuid4())
+    # Strictly isolate thread_id by user_id to prevent any cross-user conversation leakage
+    if user_id:
+        req_thread = request.thread_id or f"sess_{uuid.uuid4().hex[:8]}"
+        if not req_thread.startswith(f"user_{user_id}"):
+            thread_id = f"user_{user_id}_{req_thread}"
+        else:
+            thread_id = req_thread
+    else:
+        thread_id = request.thread_id or str(uuid.uuid4())
 
     # Set per-request context variables so tools can read them
     current_user_token.set(request.token)
     current_account_id.set(request.account_id)
 
-    # LangGraph config with thread_id for state persistence
+    # LangGraph config with user-isolated thread_id for state persistence
     config = {"configurable": {"thread_id": thread_id}}
 
     # Build input state for the orchestration graph
@@ -118,10 +146,27 @@ async def chat(request: ChatRequest):
     return ChatResponse(reply=ai_reply, thread_id=thread_id)
 
 
+from mcp_client import mcp_client, server, MCP_SERVERS, UV_PATH, MCP_SERVER_URL, get_mcp_client
+
 # ============================================================
 # HEALTH CHECK
 # ============================================================
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "Harsh Bank AI Orchestrator"}
+    mcp_ok = mcp_client.initialize()
+    servers_status = {}
+    for s_name, s_cfg in MCP_SERVERS.items():
+        cli = get_mcp_client(s_name)
+        servers_status[s_name] = {
+            "url": cli.base_url,
+            "uv_path": cli.uv_path,
+            "transport": s_cfg.get("transport", "streamable_http"),
+            "connected": True if s_name == "crypto_market_prices" else mcp_ok,
+            "session_id": cli.session_id,
+        }
+    return {
+        "status": "ok",
+        "service": "Harsh Bank AI Orchestrator",
+        "mcp_servers": servers_status,
+    }

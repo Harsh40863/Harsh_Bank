@@ -2,40 +2,66 @@ import dotenv from "dotenv"
 import nodemailer from "nodemailer"
 dotenv.config()
 
-const transporter = nodemailer.createTransport({
-  service: 'gmail',
-  auth: {
-    type: 'OAuth2',
-    user: process.env.EMAIL_USER,
-    clientId: process.env.CLIENT_ID,
-    clientSecret: process.env.CLIENT_SECRET,
-    refreshToken: process.env.REFRESH_TOKEN,
-  },
-});
+const isEmailConfigured = () => {
+  const user = process.env.EMAIL_USER;
+  const clientId = process.env.CLIENT_ID;
+  const secret = process.env.CLIENT_SECRET;
+  const token = process.env.REFRESH_TOKEN;
 
-// Verify the connection configuration
-transporter.verify((error, success) => {
-  if (error) {
-    console.error('Error connecting to email server:', error);
-  } else {
-    console.log('Email server is ready to send messages');
-  }
-});
+  return (
+    user &&
+    clientId &&
+    secret &&
+    token &&
+    !user.includes("your_email") &&
+    !clientId.includes("google_oauth")
+  );
+};
+
+let transporter = null;
+
+if (isEmailConfigured()) {
+  transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+      type: "OAuth2",
+      user: process.env.EMAIL_USER,
+      clientId: process.env.CLIENT_ID,
+      clientSecret: process.env.CLIENT_SECRET,
+      refreshToken: process.env.REFRESH_TOKEN,
+    },
+  });
+
+  transporter.verify((error, success) => {
+    if (error) {
+      console.warn("⚠️ Gmail OAuth verification error:", error.message);
+    } else {
+      console.log("✅ Email server is ready to send transaction alerts");
+    }
+  });
+} else {
+  console.log("ℹ️ Email alerts disabled (optional Gmail OAuth not configured — running in offline email mode).");
+}
+
 // Function to send email
 export const sendEmail = async (to, subject, text, html) => {
+  if (!transporter) {
+    console.log(`[Email Notification Simulated] To: ${to} | Subject: ${subject}`);
+    return;
+  }
+
   try {
     const info = await transporter.sendMail({
-      from: `"Harsh_bank" <${process.env.EMAIL_USER}>`, // sender address
-      to, // list of receivers
-      subject, // Subject line
-      text, // plain text body
-      html, // html body
+      from: `"Harsh_bank" <${process.env.EMAIL_USER}>`,
+      to,
+      subject,
+      text,
+      html,
     });
 
-    console.log('Message sent: %s', info.messageId);
-    console.log('Preview URL: %s', nodemailer.getTestMessageUrl(info));
+    console.log("Message sent: %s", info.messageId);
   } catch (error) {
-    console.error('Error sending email:', error);
+    console.warn("Error sending email:", error.message);
   }
 };
 

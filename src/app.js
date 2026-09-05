@@ -6,6 +6,7 @@ import { account_router } from "./routes/account.route.js";
 import transaction from "./models/transaction.model.js";
 import transaction_router from "./routes/transaction.route.js";
 import system_router from "./routes/system.route.js";
+import expense_router from "./routes/expense.route.js";
 
 
 
@@ -24,6 +25,7 @@ app.use("/api/auth",authRouter)
 app.use("/api/accounts",account_router)
 app.use("/api/transaction",transaction_router)
 app.use("/api/system",system_router)
+app.use("/api/expenses",expense_router)
 //when ever a request come with this url send it to this route
 //nodemon is a pckage used ehn u do a in the js files it automaticcaly retarts the server
 

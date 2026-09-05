@@ -431,12 +431,10 @@ else:
             st.subheader("🤖 HarshBot Multi-Agent AI Assistant")
             
             # Message Input & Quick Action buttons
-            col_btn1, col_btn2 = st.columns(2)
+            col_btn1, col_btn2, col_btn3, col_btn4, col_btn5 = st.columns(5)
             with col_btn1:
-                if st.button("📊 Smart Spend Analytics"):
-                    # Inject query
+                if st.button("📊 Bank Analytics"):
                     st.session_state.chat_history.append({"role": "user", "content": "Give me a breakdown of my expenses this month"})
-                    # Trigger call
                     with st.spinner("HarshBot is compiling analytics report..."):
                         headers = {"Content-Type": "application/json"}
                         try:
@@ -460,7 +458,82 @@ else:
                     st.rerun()
 
             with col_btn2:
-                if st.button("💸 Check Loan Eligibility"):
+                if st.button("📝 Expense Summary"):
+                    st.session_state.chat_history.append({"role": "user", "content": "Show my personal expense tracker category summary"})
+                    with st.spinner("HarshBot is querying MCP Expense Tracker..."):
+                        headers = {"Content-Type": "application/json"}
+                        try:
+                            resp = httpx.post(
+                                f"{AI_SERVICE_URL}/chat",
+                                headers=headers,
+                                json={
+                                    "message": "Show my personal expense tracker category summary",
+                                    "account_id": st.session_state.accounts[0]["_id"],
+                                    "thread_id": st.session_state.chat_thread_id,
+                                    "token": st.session_state.token
+                                },
+                                timeout=45.0
+                            )
+                            if resp.status_code == 200:
+                                d = resp.json()
+                                st.session_state.chat_thread_id = d["thread_id"]
+                                st.session_state.chat_history.append({"role": "bot", "content": d["reply"]})
+                        except Exception as e:
+                            st.session_state.chat_history.append({"role": "bot", "content": f"Connection Error: {str(e)}"})
+                    st.rerun()
+
+            with col_btn3:
+                if st.button("💰 Total Spent"):
+                    st.session_state.chat_history.append({"role": "user", "content": "What is my total tracked expenses in the expense tracker?"})
+                    with st.spinner("HarshBot is calculating total expenses..."):
+                        headers = {"Content-Type": "application/json"}
+                        try:
+                            resp = httpx.post(
+                                f"{AI_SERVICE_URL}/chat",
+                                headers=headers,
+                                json={
+                                    "message": "What is my total tracked expenses in the expense tracker?",
+                                    "account_id": st.session_state.accounts[0]["_id"],
+                                    "thread_id": st.session_state.chat_thread_id,
+                                    "token": st.session_state.token
+                                },
+                                timeout=45.0
+                            )
+                            if resp.status_code == 200:
+                                d = resp.json()
+                                st.session_state.chat_thread_id = d["thread_id"]
+                                st.session_state.chat_history.append({"role": "bot", "content": d["reply"]})
+                        except Exception as e:
+                            st.session_state.chat_history.append({"role": "bot", "content": f"Connection Error: {str(e)}"})
+                    st.rerun()
+
+            with col_btn4:
+                if st.button("📈 Market & Crypto"):
+                    st.session_state.chat_history.append({"role": "user", "content": "Give me a live market and crypto overview"})
+                    with st.spinner("HarshBot is querying Crypto & Market Pricer..."):
+                        headers = {"Content-Type": "application/json"}
+                        try:
+                            resp = httpx.post(
+                                f"{AI_SERVICE_URL}/chat",
+                                headers=headers,
+                                json={
+                                    "message": "Give me a live market and crypto overview",
+                                    "account_id": st.session_state.accounts[0]["_id"],
+                                    "thread_id": st.session_state.chat_thread_id,
+                                    "token": st.session_state.token
+                                },
+                                timeout=45.0
+                            )
+                            if resp.status_code == 200:
+                                d = resp.json()
+                                st.session_state.chat_thread_id = d["thread_id"]
+                                st.session_state.chat_history.append({"role": "bot", "content": d["reply"]})
+                        except Exception as e:
+                            st.session_state.chat_history.append({"role": "bot", "content": f"Connection Error: {str(e)}"})
+                    st.rerun()
+
+            with col_btn5:
+                if st.button("💸 Loan Check"):
                     st.session_state.chat_history.append({"role": "user", "content": "Am I eligible for a loan?"})
                     with st.spinner("HarshBot is checking credit history..."):
                         headers = {"Content-Type": "application/json"}
