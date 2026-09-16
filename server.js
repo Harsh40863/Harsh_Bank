@@ -4,9 +4,9 @@
 import app from "./src/app.js";
 import connectToDB from "./src/config/db.js";
 
-connectToDB()
-app.listen(3000,()=>{
-    console.log("server is running on port 3000")
-    
-})
+const PORT = process.env.PORT || 3000;
+connectToDB();
+app.listen(PORT, () => {
+    console.log(`server is running on port ${PORT}`);
+});
 

@@ -1,0 +1,71 @@
+services:
+  # ==========================================
+  # 1. MongoDB Database
+  # ==========================================
+  mongodb:
+    image: mongo:7.0
+    container_name: harsh_bank_mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - harsh_bank_net
+
+  # ==========================================
+  # 2. Node.js Express Backend
+  # ==========================================
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: harsh_bank_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - MONGO_URI=${MONGO_URI:-mongodb://mongodb:27017/harsh_bank}
+      - PORT=3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - harsh_bank_net
+
+  # ==========================================
+  # 3. Python FastAPI AI Service
+  # ==========================================
+  ai_service:
+    build:
+      context: ./ai_service
+      dockerfile: Dockerfile
+    container_name: harsh_bank_ai
+    restart: unless-stopped
+    env_file:
+      - ./ai_service/.env
+    environment:
+      - EXPRESS_API_URL=${EXPRESS_API_URL:-http://backend:3000}
+    ports:
+      - "8000:8000"
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - harsh_bank_net
+
+volumes:
+  mongo_data:
+    driver: local
+
+networks:
+  harsh_bank_net:
+    driver: bridge

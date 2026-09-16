@@ -23,7 +23,12 @@ This repository demonstrates real-world software engineering practices: **double
 3. [Directory & File Structure](#-directory--file-structure)
 4. [API Endpoints Reference](#-api-endpoints-reference)
 5. [Environment Variables & Setup Guide](#-environment-variables--setup-guide)
-6. [Comprehensive Interview Q&A (Technical Defense)](#-comprehensive-interview-qa-technical-defense)
+6. [Dockerization, Container Orchestration & CI/CD Pipeline](#-dockerization-container-orchestration--cicd-pipeline)
+   - [1. Node.js Backend Containerization (Single-Stage Alpine)](#1-nodejs-backend-containerization-single-stage-alpine)
+   - [2. Python AI Service Containerization (Multi-Stage Build)](#2-python-ai-service-containerization-multi-stage-build)
+   - [3. Docker Compose Orchestration & Database Health Checks](#3-docker-compose-orchestration--database-health-checks)
+   - [4. Docker Hub Version Control & Automated GitHub Actions CI/CD](#4-docker-hub-version-control--automated-github-actions-cicd)
+7. [Comprehensive Interview Q&A (Technical Defense)](#-comprehensive-interview-qa-technical-defense)
 
 ---
 
@@ -192,9 +197,16 @@ This repository demonstrates real-world software engineering practices: **double
 
 ```text
 Harsh_Bank/
+├── .github/
+│   └── workflows/
+│       └── docker-publish.yml      # CI/CD: Automated build & versioned push to Docker Hub
+│
 ├── ai_service/                     # Python Multi-Agent AI Backend
+│   ├── .dockerignore               # Docker build context exclusion list for AI service
 │   ├── .venv/                      # Isolated virtual environment
 │   ├── .env                        # AI Credentials (Mistral, LangSmith, etc.)
+│   ├── .env.example                # AI environment template with Docker host comments
+│   ├── Dockerfile                  # Multi-stage Python 3.11 build (builder + minimal runtime)
 │   ├── graph.py                    # Multi-Agent StateGraph & ReAct loops
 │   ├── main.py                     # FastAPI REST server & Chat endpoint
 │   ├── mcp_client.py               # Remote MCP Client & Multi-Server Registry
@@ -235,10 +247,15 @@ Harsh_Bank/
 │   │   └── email.service.js        # Post-commit transactional email delivery
 │   └── app.js                      # Express application & middleware mounting
 │
+├── .dockerignore                   # Excludes node_modules, .git, and .env from Docker build
 ├── .env                            # Root environment configuration
+├── .env.example                    # Root environment template with Docker host comments
+├── Dockerfile                      # Node.js 20 Alpine single-stage production container
+├── docker-compose.yml              # Multi-container orchestration with MongoDB health checks
 ├── package.json                    # Node dependencies & npm scripts
-└── server.js                       # Express HTTP server entry point
+└── server.js                       # Express HTTP server entry point (dynamic PORT)
 ```
+
 
 ---
 
@@ -323,6 +340,89 @@ cd ai_service
 
 ---
 
+## 🐳 Dockerization, Container Orchestration & CI/CD Pipeline
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                               Docker Compose Architecture                              │
+│                                                                                        │
+│  ┌───────────────────────┐   ┌───────────────────────────┐   ┌──────────────────────┐  │
+│  │  MongoDB (mongo:7.0)  │   │  Core Banking (Node.js)   │   │  AI Service (Python) │  │
+│  │  - Volume: mongo_data │◄──┤  - Port: 3000:3000        │◄──┤  - Port: 8000:8000   │  │
+│  │  - Healthcheck: ping  │   │  - Depends on healthy DB  │   │  - Multi-stage build │  │
+│  └───────────────────────┘   └───────────────────────────┘   └──────────────────────┘  │
+│             ▲                              ▲                             ▲             │
+│             └──────────────────────────────┴─────────────────────────────┘             │
+│                               harsh_bank_net (Bridge Network)                          │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+                                            │
+                                            ▼
+                    ┌────────────────────────────────────────────────┐
+                    │       Docker Hub Registry (Version Control)    │
+                    │   - username/harsh-bank-backend:v1.0.0 & latest│
+                    │   - username/harsh-bank-ai:v1.0.0 & latest     │
+                    └────────────────────────────────────────────────┘
+```
+
+### 1. Node.js Backend Containerization (Single-Stage Alpine)
+* **Base Image:** `node:20-alpine` (lightweight, minimal attack surface ~180MB).
+* **Layer Caching:** Copies `package*.json` and runs `npm ci --omit=dev` before copying application code, preventing unnecessary dependency re-installation during code-only changes.
+* **Least-Privilege Security:** Executes under non-root system user `node` (`USER node`) to prevent privilege escalation.
+* **Dynamic Binding:** Configured with `ENV PORT=3000` and `process.env.PORT || 3000`.
+
+### 2. Python AI Service Containerization (Multi-Stage Build)
+* **The Problem:** Python AI packages (like `pydantic-core`, `langgraph`, C-extension dependencies) require heavy build tools (`build-essential`, `gcc`, `curl`) during `pip install`, which bloats image sizes to >1.5GB if kept in the final image.
+* **Our Multi-Stage Solution:**
+  - **Stage 1 (`builder`):** Installs compiler toolchains (`gcc`, `build-essential`), creates a dedicated virtual environment `/opt/venv`, and builds wheels and native binaries.
+  - **Stage 2 (`runner`):** Starts from a fresh `python:3.11-slim` runtime image, copies *only* the compiled `/opt/venv` binaries from the builder stage, and discards all compiler toolchains and cache files.
+  - **Result:** Drastically reduced attack surface and a streamlined production image.
+  - **Security:** Runs under an unprivileged user `appuser` (`UID 1000`).
+
+### 3. Docker Compose Orchestration & Database Health Checks
+* **The Problem:** Using standard `depends_on: [mongodb]` only waits for the MongoDB container to *start*, not for the database engine to accept socket connections. The backend often crashes with `MongooseServerSelectionError` on cold starts due to this race condition.
+* **Our Implementation (`docker-compose.yml`):**
+  - **Explicit Healthcheck:**
+    ```yaml
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    ```
+  - **Conditional Dependency:**
+    ```yaml
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    ```
+  - **Isolated Networking:** Creates a dedicated bridge network `harsh_bank_net`. Services resolve each other by container hostnames (`mongodb:27017` and `backend:3000`).
+  - **Data Persistence:** Dedicated named volume `mongo_data` persists database records across container restarts and updates.
+
+### 4. Docker Hub Version Control & Automated GitHub Actions CI/CD
+* **Workflow (`.github/workflows/docker-publish.yml`):**
+  - **Branch Push (`main`):** Builds and pushes the latest stable image (`:latest`) and commit hash tag (`:sha-xxxxxxx`).
+  - **Release / Git Tag (`v*.*.*`):** Builds and publishes immutable semantic version tags (`:1.0.0`, `:1.0`, `:latest`).
+  - **Explicit Build Contexts:** Employs `context: .` for backend and `context: ./ai_service` for the AI service to prevent context mixing.
+  - **BuildX Caching:** Uses GitHub Actions Cache (`type=gha`) for ultra-fast multi-layer pipeline builds.
+
+#### Quick Docker Run Commands
+```bash
+# Start all services in the background
+docker compose up --build -d
+
+# Verify container status and health
+docker compose ps
+
+# View live unified service logs
+docker compose logs -f
+
+# Gracefully stop containers
+docker compose down
+```
+
+---
+
 ## 💡 Comprehensive Interview Q&A (Technical Defense)
 
 #### Q1: Why did you choose a double-entry ledger instead of storing a mutable balance on the account document?
@@ -360,3 +460,24 @@ cd ai_service
 
 #### Q10: What is the Model Context Protocol (MCP), and how is it utilized here?
 > **Answer:** MCP is an open standard that enables AI models to discover and interact with external data sources and tools over a unified protocol (JSON-RPC 2.0). We integrated remote MCP servers for expense tracking and real-time crypto/stock market feeds via Streamable HTTP transports with session management (`mcp-session-id`), allowing dynamic tool registry expansion without refactoring the core AI state graph.
+
+#### Q11: Why did you use a multi-stage Docker build for the Python AI service instead of a single-stage image?
+> **Answer:** Python data science and AI dependencies (`pydantic`, `langchain`, `langgraph`) often require C-extension compilers (`gcc`, `build-essential`) during installation. If installed in a single-stage image, these development tools, headers, and package caches remain permanently in the image, bloating size to over 1.5GB and expanding the container vulnerability surface. With a multi-stage build, Stage 1 (`builder`) compiles wheels into `/opt/venv`, and Stage 2 (`runner`) copies only the clean virtual environment into a slim Debian image. This keeps our production image lightweight, minimal, and secure.
+
+#### Q12: Why is `depends_on` alone insufficient for database service orchestration in Docker Compose?
+> **Answer:** In Docker Compose, `depends_on` by default only checks whether the dependency container has *started* at the Linux process level. It does not know if the service inside (e.g., MongoDB daemon) is ready to accept incoming TCP connections. On cold boots, the backend starts faster than MongoDB initializes, causing premature connection failures (`MongooseServerSelectionError`). We solved this by defining an active health check on MongoDB (`mongosh --eval "db.adminCommand('ping')"`) and configuring the backend with `depends_on: mongodb: condition: service_healthy`.
+
+#### Q13: How do you enforce container security and prevent privilege escalation?
+> **Answer:** We enforce container hardening principles:
+> 1. **Non-Root Execution:** We switch to unprivileged users (`USER node` in the Express container, and `appuser` with UID 1000 in the FastAPI container), preventing attackers from gaining host root access in the event of a container breakout.
+> 2. **Context Sanitation:** `.dockerignore` files prevent secrets (`.env`), `.git` repositories, and build artifacts from ever leaking into Docker layers.
+> 3. **Minimal Base Images:** We use official Alpine Linux and Debian Slim distributions with no extraneous binaries.
+
+#### Q14: What is your Docker Hub image versioning strategy and how does CI/CD prevent deployment race conditions?
+> **Answer:** We follow semantic versioning combined with immutable Git SHA tags:
+> - On code merges to `main`, GitHub Actions publishes `:latest` and `:sha-<commit_hash>` for continuous delivery and staging.
+> - On release tags (e.g., `v1.0.0`), CI/CD produces immutable semantic version tags (`:1.0.0`, `:1.0`, `:latest`).
+> - We avoid triggering identical builds on both push-to-main and tags to prevent race conditions where `:latest` could inadvertently point to an outdated commit.
+
+#### Q15: How do you manage secrets and configuration safely across local Docker Compose and Docker Hub CI/CD?
+> **Answer:** Secrets are never hardcoded in `Dockerfile` or `docker-compose.yml`. We use `env_file:` blocks that dynamically inject variables from local `.env` files during container runtime. For CI/CD builds on GitHub Actions, Docker Hub authentication is handled securely via encrypted repository secrets (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`), preventing secrets from ever being committed to Git or baked into public images.
