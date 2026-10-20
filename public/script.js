@@ -4,7 +4,7 @@ let activeAccounts = [];
 let isSystemModeEnabled = false;
 let chatThreadId = null;
 const ADMIN_EMAIL = 'admin@harshbank.com';
-const AI_SERVICE_URL = 'http://localhost:8000';
+const AI_SERVICE_URL = '/api/ai';
 
 // Initialize on page load
 document.addEventListener("DOMContentLoaded", () => {
