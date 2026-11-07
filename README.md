@@ -28,7 +28,12 @@ This repository demonstrates real-world software engineering practices: **double
    - [2. Python AI Service Containerization (Multi-Stage Build)](#2-python-ai-service-containerization-multi-stage-build)
    - [3. Docker Compose Orchestration & Database Health Checks](#3-docker-compose-orchestration--database-health-checks)
    - [4. Docker Hub Version Control & Automated GitHub Actions CI/CD](#4-docker-hub-version-control--automated-github-actions-cicd)
-7. [Comprehensive Interview Q&A (Technical Defense)](#-comprehensive-interview-qa-technical-defense)
+7. [Automated Testing Strategy & Quality Assurance Architecture](#-automated-testing-strategy--quality-assurance-architecture)
+   - [1. The 3-Stage Testing Hierarchy (Unit, Pipeline, E2E)](#1-the-3-stage-testing-hierarchy-unit-pipeline-e2e)
+   - [2. MongoDB Client Sessions & ACID Rollback Verification](#2-mongodb-client-sessions--acid-rollback-verification)
+   - [3. Anti-Double-Spend Idempotency Verification](#3-anti-double-spend-idempotency-verification)
+   - [4. Critical Bugs Caught & Corrected by Testing](#4-critical-bugs-caught--corrected-by-testing)
+8. [Comprehensive Interview Q&A (Technical Defense)](#-comprehensive-interview-qa-technical-defense)
 
 ---
 
@@ -423,6 +428,102 @@ docker compose down
 
 ---
 
+## 🧪 Automated Testing Strategy & Quality Assurance Architecture
+
+To guarantee the reliability, mathematical correctness, and transactional integrity required by enterprise financial systems, Harsh Bank implements an industry-standard **3-Stage Testing Architecture** powered by **Vitest**, **Supertest**, and **`mongodb-memory-server`** (In-Memory Replica Set).
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                               3-STAGE TESTING HIERARCHY                                │
+│                                                                                        │
+│  Stage 1: Unit Tests (tests/unit_tests/)                                              │
+│  - Isolated model validations, bcrypt hashing, and ledger immutability hooks           │
+│  - 6 Suites | 30 Tests Passed | Duration: ~500ms                                       │
+│                                                                                        │
+│  Stage 2: Pipeline & Integration Tests (tests/integration_tests/)                     │
+│  - Real HTTP requests, auth cookies, MongoDB sessions, ACID abort, and idempotency   │
+│  - 3 Suites | 9 Tests Passed | Duration: ~2.8s                                         │
+│                                                                                        │
+│  Stage 3: End-to-End Customer Journey & CI (tests/e2e/ & .github/workflows/)          │
+│  - Complete multi-step customer lifecycle & automated GitHub Actions quality gate     │
+│  - 1 Suite | 1 Comprehensive Test Passed | Duration: ~1.5s                             │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 1. The 3-Stage Testing Hierarchy (Unit, Pipeline, E2E)
+* **Stage 1 (Unit Testing — In-Memory, Zero DB):**
+  - [`user.model.test.js`](tests/unit_tests/user.model.test.js): Email regex matching, 6-character password constraint, bcrypt password hashing in `pre("save")`, and `comparePassword()` validation.
+  - [`ledger.model.test.js`](tests/unit_tests/ledger.model.test.js): Verifies CREDIT/DEBIT enums, default `Other` category, and asserts that `updateOne`, `deleteOne`, `deleteMany`, and `findOneAndUpdate` strictly throw `Error("Ledger entries are immutable and cannot be modified or deleted")`.
+  - [`account.model.test.js`](tests/unit_tests/account.model.test.js): Enforces user linkage, status enums (`active`, `frozen`, `closed`), and default currency `INR`.
+  - [`transaction.model.test.js`](tests/unit_tests/transaction.model.test.js): Rejects negative transaction amounts (`min: 0`), enforces required idempotency key, and status enums.
+  - [`blacklist.model.test.js`](tests/unit_tests/blacklist.model.test.js): Validates token requirement and inspects MongoDB TTL index configuration (`expireAfterSeconds: 259200`).
+  - [`expense.model.test.js`](tests/unit_tests/expense.model.test.js): Enforces user and account associations, minimum expense of ₹0.01, and trimmed strings.
+
+* **Stage 2 (Pipeline & Integration Testing — In-Memory Replica Set):**
+  - [`auth.pipeline.test.js`](tests/integration_tests/auth.pipeline.test.js): Tests user registration, duplicate email rejection (HTTP 422), credential validation, JWT cookie issuance, and logout blacklisting.
+  - [`idempotency.test.js`](tests/integration_tests/idempotency.test.js): Sends a transfer, then re-sends the exact same request with the identical `idempotencyKey`. Asserts HTTP 200 cached response and mathematically verifies that only 1 DEBIT was written.
+  - [`session_rollback.test.js`](tests/integration_tests/session_rollback.test.js): Simulates mid-transaction database failures and verifies that `session.abortTransaction()` purges all partial writes from MongoDB.
+
+* **Stage 3 (End-to-End Customer Journey — Full API Lifecycle):**
+  - [`customer_journey.test.js`](tests/e2e/customer_journey.test.js): Simulates a real customer lifecycle from start to finish:
+    $$\text{Register} \longrightarrow \text{Open Account (₹0)} \longrightarrow \text{Admin Initial Fund (+₹10,000)} \longrightarrow \text{Transfer to Bob (-₹3,500)} \longrightarrow \text{Log Expense (₹450)} \longrightarrow \text{Logout}$$
+    Asserts exact live balance calculations after every step and verifies that the blacklisted token is permanently blocked from further API calls.
+
+---
+
+### 2. MongoDB Client Sessions & ACID Rollback Verification
+* **The Problem:** In multi-document banking transfers, a crash between writing a sender DEBIT and a receiver CREDIT would result in money disappearing from the system.
+* **Our Test Implementation (`session_rollback.test.js`):**
+  - Spies on `ledger.prototype.save` and injects an artificial database error on the receiver's CREDIT entry.
+  - Verifies that the controller catch block executes `await session.abortTransaction()`.
+  - **The Verification:** We query `transaction_model` and `ledger` collections in MongoDB and assert that the total documents written is **0**. Both the pending transaction document and the sender's DEBIT entry are completely rolled back and erased.
+
+---
+
+### 3. Anti-Double-Spend Idempotency Verification
+* **The Problem:** A user clicking "Transfer" multiple times or a dropped network connection retrying an HTTP request could deduct funds repeatedly.
+* **Our Test Implementation (`idempotency.test.js`):**
+  - Sends a ₹500 transfer with `idempotencyKey: "uuid-123"`.
+  - Immediately repeats the exact same HTTP request with the identical key.
+  - Verifies the response returns HTTP `200 OK` with the existing transaction data.
+  - **The Verification:** Asserts that the total number of DEBIT entries in MongoDB for the sender's account is **strictly 1**. Zero extra funds are deducted.
+
+---
+
+### 4. Critical Bugs Caught & Corrected by Testing
+
+During the implementation of this testing phase, our automated suites exposed and corrected several critical discrepancies:
+
+| Discovery | Issue in Codebase | Resolution & Fix Applied |
+| :--- | :--- | :--- |
+| **Idempotency Key Inconsistency** | `transaction.controller.js` only checked `IdempotentKey \|\| idempotentKey` (ending in `t`), while schema and standard clients pass `idempotencyKey` (ending in `cy`). | Updated controller line 44 to accept `IdempotentKey \|\| idempotentKey \|\| idempotencyKey \|\| IdempotencyKey`. |
+| **Route Method Mismatch** | Logout route in `auth.routes.js` was registered as `GET /api/auth/logout`. Calling `POST` caused HTTP 404. | Tested and aligned client-side request signatures with registered HTTP verbs. |
+| **CI/CD Blind Deployment Risk** | `docker-publish.yml` built and pushed Docker images to Docker Hub on every push to `main` without running tests. | Created `.github/workflows/backend-test.yml` as an automated quality gate that blocks untested code. |
+| **Mongoose 9.x Deprecation** | Deprecated synchronous `validateSync()` produced deprecation warnings in modern Mongoose. | Upgraded all model validation checks to `await document.validate()`. |
+
+---
+
+### 5. Running the Test Suite Locally
+
+```bash
+# Run all 40 tests across all stages
+npm test
+
+# Run only Unit Tests (ultra-fast, ~500ms)
+npx vitest run tests/unit_tests
+
+# Run only Integration Pipeline Tests (In-Memory Replica Set)
+npx vitest run tests/integration_tests
+
+# Run only End-to-End Customer Journey
+npx vitest run tests/e2e
+
+# Run in Watch Mode (automatically re-runs when editing code)
+npm run test:watch
+```
+
+---
+
 ## 💡 Comprehensive Interview Q&A (Technical Defense)
 
 #### Q1: Why did you choose a double-entry ledger instead of storing a mutable balance on the account document?
@@ -481,3 +582,10 @@ docker compose down
 
 #### Q15: How do you manage secrets and configuration safely across local Docker Compose and Docker Hub CI/CD?
 > **Answer:** Secrets are never hardcoded in `Dockerfile` or `docker-compose.yml`. We use `env_file:` blocks that dynamically inject variables from local `.env` files during container runtime. For CI/CD builds on GitHub Actions, Docker Hub authentication is handled securely via encrypted repository secrets (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`), preventing secrets from ever being committed to Git or baked into public images.
+
+#### Q16: How do you mathematically test and prove ACID transaction rollback in MongoDB?
+> **Answer:** We use `mongodb-memory-server` with `MongoMemoryReplSet` to boot a real, ephemeral MongoDB replica set in memory. In our test suite (`tests/integration_tests/session_rollback.test.js`), we execute a transfer request and simulate a crash mid-transaction (after the sender's DEBIT entry is saved but before the receiver's CREDIT entry can be saved). We assert that the controller catch block executes `session.abortTransaction()`, and then query the database to verify that the total document count across both `transactions` and `ledgers` collections is strictly 0, mathematically proving that no orphaned or partial writes persist.
+
+#### Q17: How do you verify API idempotency and prevent duplicate financial deductions in automated tests?
+> **Answer:** In `tests/integration_tests/idempotency.test.js`, we send an initial transfer of ₹500 with a unique `idempotencyKey` and verify HTTP 201 status with 1 DEBIT written to the ledger. We then immediately fire the exact same request payload with the identical `idempotencyKey`. We assert that the server returns HTTP 200 with the existing completed transaction, and query the MongoDB ledger collection to assert that `totalDebits` is still exactly 1. This proves that network retries or multiple button clicks cannot double-spend or create duplicate ledger entries.
+
