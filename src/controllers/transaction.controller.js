@@ -39,9 +39,11 @@ export async function createTransaction(req, res) {
         ammount,
         IdempotentKey,
         idempotentKey,
-        category
+        category,
+        idempotencyKey,
+        IdempotencyKey
     } = req.body;
-    const finalIdempotencyKey = IdempotentKey || idempotentKey;
+    const finalIdempotencyKey = IdempotentKey || idempotentKey || idempotencyKey || IdempotencyKey;
     console.log(fromAccount)
     console.log(toAccount)
     // ========================================================

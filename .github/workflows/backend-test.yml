@@ -1,0 +1,44 @@
+name: Backend Quality Assurance & Test CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Run Unit, Integration & E2E Test Suite
+    runs-on: ubuntu-latest
+
+    env:
+      JWT_SECRET: test_ci_jwt_secret_key_12345
+      NODE_ENV: test
+
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Set up Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: 📦 Install dependencies
+        run: npm ci || npm install
+
+      - name: 🧪 Run Stage 1 (Unit Tests)
+        run: npx vitest run tests/unit_tests
+
+      - name: 🔄 Run Stage 2 (Integration & Pipeline Tests)
+        run: npx vitest run tests/integration_tests
+
+      - name: 🌐 Run Stage 3 (End-to-End Customer Journey)
+        run: npx vitest run tests/e2e
+
+      - name: 📊 Run Full Test Suite with Coverage Report
+        run: npx vitest run --coverage || npx vitest run
