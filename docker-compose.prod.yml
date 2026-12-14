@@ -20,7 +20,27 @@ services:
       - harsh_bank_net
 
   # ==========================================
-  # 2. Node.js Express Backend (from Docker Hub)
+  # 2. Redis Cache, Rate Limiter & Checkpointer
+  # ==========================================
+  redis:
+    image: redis:8-alpine
+    container_name: harsh_bank_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - harsh_bank_net
+
+  # ==========================================
+  # 3. Node.js Express Backend (from Docker Hub)
   # ==========================================
   backend:
     image: harsh20044/harsh-bank-backend:1.0.0
@@ -30,6 +50,7 @@ services:
       - .env
     environment:
       - MONGO_URI=mongodb://mongodb:27017/harsh_bank
+      - REDIS_URL=redis://redis:6379
       - PORT=3000
       - AI_SERVICE_URL=http://ai_service:8000
     ports:
@@ -37,11 +58,13 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - harsh_bank_net
 
   # ==========================================
-  # 3. Python FastAPI AI Service (from Docker Hub)
+  # 4. Python FastAPI AI Service (from Docker Hub)
   # ==========================================
   ai_service:
     image: harsh20044/harsh-bank-ai:1.0.0
@@ -51,16 +74,21 @@ services:
       - .env
     environment:
       - EXPRESS_API_URL=http://backend:3000
+      - REDIS_URL=redis://redis:6379
     ports:
       - "8000:8000"
     depends_on:
       backend:
         condition: service_started
+      redis:
+        condition: service_healthy
     networks:
       - harsh_bank_net
 
 volumes:
   mongo_data:
+    driver: local
+  redis_data:
     driver: local
 
 networks:

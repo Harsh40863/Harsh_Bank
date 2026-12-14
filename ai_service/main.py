@@ -2,27 +2,44 @@
 Harsh Bank AI Service — FastAPI Entry Point
 ============================================
 POST /chat    → Send a message to the multi-agent banking assistant
-GET  /health  → Health check with MCP server status
+GET  /health  → Health check with MCP & Redis checkpointer status
 """
 
+from contextlib import AsyncExitStack, asynccontextmanager
+import base64
+import json
+import os
+import uuid
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from langchain_core.messages import AIMessage, HumanMessage
 from langsmith import traceable
-from graph import banking_graph
-from tools import current_user_token, current_account_id
-from mcp_client import mcp_client
-from langchain_core.messages import HumanMessage, AIMessage
-from dotenv import load_dotenv
-import uuid
-import os
+from pydantic import BaseModel
+
+import graph as graph_module
+from mcp_client import MCP_SERVERS, get_mcp_client, mcp_client
+from tools import current_account_id, current_user_token
 
 load_dotenv()
 
 # Ensure LangSmith tracing is enabled
 os.environ.setdefault("LANGSMITH_TRACING", "true")
 
-app = FastAPI(title="Harsh Bank AI Service")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    exit_stack = AsyncExitStack()
+    compiled_graph, backend_mode = await graph_module.init_redis_graph(exit_stack)
+    app.state.banking_graph = compiled_graph
+    app.state.checkpointer_backend = backend_mode
+    try:
+        yield
+    finally:
+        await exit_stack.aclose()
+
+
+app = FastAPI(title="Harsh Bank AI Service", lifespan=lifespan)
 
 # CORS — allow frontend on Express port 3000
 app.add_middleware(
@@ -38,20 +55,23 @@ app.add_middleware(
 # REQUEST / RESPONSE MODELS
 # ============================================================
 
+class HistoryMessage(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
     message: str
     account_id: str
     thread_id: str | None = None
     token: str  # User's JWT for Express API calls
+    history: list[HistoryMessage] | None = None  # Optional MongoDB rehydration if Redis TTL expired
 
 
 class ChatResponse(BaseModel):
     reply: str
     thread_id: str
 
-
-import base64
-import json
 
 def extract_user_id_from_token(token: str) -> str:
     """Extract userId from JWT payload for strict per-user multi-tenant isolation."""
@@ -78,12 +98,12 @@ def extract_user_id_from_token(token: str) -> str:
 async def chat(request: ChatRequest):
     """
     Main chat endpoint with strict per-user multi-tenant isolation.
-    Sends the user message through the multi-agent orchestration graph:
-      User → Teller (with MongoDB Expense Tracker tools) → (optional) Underwriter → Teller → Response
+    Uses Redis for active LangGraph checkpointing and falls back to MongoDB
+    history rehydration if the Redis thread expired.
     """
     user_id = extract_user_id_from_token(request.token)
 
-    # Strictly isolate thread_id by user_id to prevent any cross-user conversation leakage
+    # Strictly isolate thread_id by user_id to prevent cross-user leakage
     if user_id:
         req_thread = request.thread_id or f"sess_{uuid.uuid4().hex[:8]}"
         if not req_thread.startswith(f"user_{user_id}"):
@@ -93,43 +113,57 @@ async def chat(request: ChatRequest):
     else:
         thread_id = request.thread_id or str(uuid.uuid4())
 
-    # Set per-request context variables so tools can read them
     current_user_token.set(request.token)
     current_account_id.set(request.account_id)
 
-    # LangGraph config with user-isolated thread_id for state persistence
     config = {"configurable": {"thread_id": thread_id}}
+    active_graph = getattr(app.state, "banking_graph", graph_module.banking_graph)
 
-    # Build input state for the orchestration graph
+    input_messages = []
+    # Rehydrate from MongoDB history only if Redis/checkpointer has no state yet for this thread
+    if request.history:
+        try:
+            existing_state = await active_graph.aget_state(config)
+            has_existing = bool(existing_state and existing_state.values.get("messages"))
+        except Exception:
+            has_existing = False
+
+        if not has_existing:
+            for item in request.history:
+                if item.role == "user":
+                    input_messages.append(HumanMessage(content=item.content))
+                elif item.role in ("assistant", "bot"):
+                    input_messages.append(AIMessage(content=item.content))
+
+    input_messages.append(HumanMessage(content=request.message))
+
     input_state = {
-        "messages": [HumanMessage(content=request.message)],
+        "messages": input_messages,
         "account_id": request.account_id,
         "user_token": request.token,
         "underwriter_ran": False,
     }
 
-    # Invoke the multi-agent graph
     try:
-        result = banking_graph.invoke(input_state, config=config)
+        result = await active_graph.ainvoke(input_state, config=config)
     except Exception as e:
         err_msg = str(e)
         if "rate_limited" in err_msg or "429" in err_msg or "Rate limit" in err_msg:
             return ChatResponse(
                 reply="⚠️ Mistral AI API Rate Limit exceeded. Please wait a moment before sending another message.",
-                thread_id=thread_id
+                thread_id=thread_id,
             )
         elif "invalid_request_message_order" in err_msg or "400" in err_msg:
             return ChatResponse(
                 reply="⚠️ Message sequence validation error. Chat state cleared. Please start a new thread.",
-                thread_id=thread_id
+                thread_id=thread_id,
             )
         else:
             return ChatResponse(
                 reply=f"⚠️ Chatbot Error: {err_msg}",
-                thread_id=thread_id
+                thread_id=thread_id,
             )
 
-    # Extract the last AI text message (skip tool-call-only messages)
     ai_reply = ""
     for msg in reversed(result["messages"]):
         if (
@@ -145,8 +179,6 @@ async def chat(request: ChatRequest):
 
     return ChatResponse(reply=ai_reply, thread_id=thread_id)
 
-
-from mcp_client import mcp_client, server, MCP_SERVERS, UV_PATH, MCP_SERVER_URL, get_mcp_client
 
 # ============================================================
 # HEALTH CHECK
@@ -168,5 +200,6 @@ async def health():
     return {
         "status": "ok",
         "service": "Harsh Bank AI Orchestrator",
+        "checkpointer": getattr(app.state, "checkpointer_backend", "memory"),
         "mcp_servers": servers_status,
     }

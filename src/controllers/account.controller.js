@@ -1,5 +1,6 @@
 import user_account from "../models/account.model.js"
 import ledger from "../models/ledger.model.js"
+import { cacheGet, cacheSet } from "../config/redis.js"
 
 export async function createAccountController(req,res){
     const user=req.user
@@ -39,7 +40,17 @@ export async function getAccountBalanceController(req,res){
         })
     }
 
+    const cacheKey = `cache:balance:${accountId}`;
+    const cached = await cacheGet(cacheKey);
+    if (cached !== null) {
+        return res.status(200).json({
+            accountId: accountId,
+            balance: cached.balance
+        });
+    }
+
     const balance = await account.getBalance()
+    await cacheSet(cacheKey, { balance }, 30);
 
     res.status(200).json({
         accountId:accountId,
@@ -79,6 +90,12 @@ export async function getSpendAnalyticsController(req, res) {
             });
         }
 
+        const cacheKey = `cache:analytics:${accountId}`;
+        const cached = await cacheGet(cacheKey);
+        if (cached !== null) {
+            return res.status(200).json({ analytics: cached });
+        }
+
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -108,6 +125,7 @@ export async function getSpendAnalyticsController(req, res) {
             }
         ]);
 
+        await cacheSet(cacheKey, analytics, 60);
         return res.status(200).json({ analytics });
 
     } catch (error) {
@@ -149,6 +167,12 @@ export async function getLoanEligibilityController(req, res) {
             });
         }
 
+        const cacheKey = `cache:loan_elig:${accountId}`;
+        const cached = await cacheGet(cacheKey);
+        if (cached !== null) {
+            return res.status(200).json(cached);
+        }
+
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -169,20 +193,20 @@ export async function getLoanEligibilityController(req, res) {
         ]);
 
         const totalCredit = result.length > 0 ? result[0].totalCredit : 0;
-
-        if (totalCredit > 50000) {
-            return res.status(200).json({
+        const payload = totalCredit > 50000
+            ? {
                 eligible: true,
                 max_amount: 10000,
                 total_credit_volume: totalCredit
-            });
-        } else {
-            return res.status(200).json({
+            }
+            : {
                 eligible: false,
                 max_amount: 0,
                 total_credit_volume: totalCredit
-            });
-        }
+            };
+
+        await cacheSet(cacheKey, payload, 60);
+        return res.status(200).json(payload);
 
     } catch (error) {
         return res.status(500).json({

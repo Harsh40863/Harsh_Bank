@@ -2,9 +2,27 @@ import user_model from "../models/user_model.js";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import tokenBlacklistModel from "../models/blacklist.model.js";
+import { getRedisClient, hashToken, isRedisReady } from "../config/redis.js";
 
 dotenv.config();
 
+async function isTokenBlacklisted(token) {
+    if (isRedisReady()) {
+        try {
+            const client = getRedisClient();
+            const exists = await client.exists(`bl:${hashToken(token)}`);
+            if (exists === 1) {
+                return true;
+            }
+            return false;
+        } catch {
+            // Fall back to MongoDB if Redis lookup fails
+        }
+    }
+
+    const blacklisted = await tokenBlacklistModel.findOne({ token });
+    return Boolean(blacklisted);
+}
 
 export async function authmiddleware(req, res, next) {
 
@@ -13,20 +31,17 @@ export async function authmiddleware(req, res, next) {
         req.headers.authorization?.split(" ")[1] ||
         req.cookies.token;
 
-    const istokenBlacklist = await tokenBlacklistModel.findOne({
-        token
-    });
-
-    if (istokenBlacklist) {
-        return res.status(401).json({
-            message: "Unauthorization entry token is invalid"
-        });
-    }
     // No token
     if (!token) {
         return res.status(401).json({
             message: "User is not logged in",
             status: false
+        });
+    }
+
+    if (await isTokenBlacklisted(token)) {
+        return res.status(401).json({
+            message: "Unauthorization entry token is invalid"
         });
     }
 
@@ -81,11 +96,8 @@ export async function authSystemUserMiddleware(req, res, next) {
             status: false
         });
     }
-    const istokenBlacklist = await tokenBlacklistModel.findOne({
-        token
-    });
 
-    if (istokenBlacklist) {
+    if (await isTokenBlacklisted(token)) {
         return res.status(401).json({
             message: "Unauthorization entry token is invalid"
         });

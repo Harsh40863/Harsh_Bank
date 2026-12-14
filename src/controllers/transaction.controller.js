@@ -3,6 +3,7 @@ import ledger from "../models/ledger.model.js";
 import Account from "../models/account.model.js";
 import { transaction_mail } from "../services/email.service.js";
 import mongoose from "mongoose";
+import { acquireLock, invalidateAccountCaches, releaseLock } from "../config/redis.js";
 
 
 /**
@@ -199,6 +200,14 @@ export async function createTransaction(req, res) {
     // 6. START MONGODB SESSION
     // ========================================================
 
+    const lockKey = `lock:idem:${finalIdempotencyKey}`;
+    const lockToken = await acquireLock(lockKey, 15000);
+    if (!lockToken) {
+        return res.status(200).json({
+            message: "The transaction is still in process"
+        });
+    }
+
     const session = await mongoose.startSession();
 
 
@@ -326,6 +335,11 @@ export async function createTransaction(req, res) {
 
         await session.commitTransaction();
 
+        await Promise.all([
+            invalidateAccountCaches(fromuserAccount._id),
+            invalidateAccountCaches(touserAccount._id),
+        ]);
+
 
         // ====================================================
         // 13. SEND EMAIL NOTIFICATIONS
@@ -421,10 +435,11 @@ export async function createTransaction(req, res) {
     } finally {
 
         // ====================================================
-        // CLOSE SESSION
+        // CLOSE SESSION & RELEASE IDEMPOTENCY LOCK
         // ====================================================
 
         await session.endSession();
+        await releaseLock(lockKey, lockToken);
 
     }
 }
@@ -523,6 +538,14 @@ export async function createIntialFundTransaction(req, res) {
     // ========================================================
     // 4. START MONGODB SESSION
     // ========================================================
+
+    const lockKey = `lock:idem:${finalIdempotencyKey}`;
+    const lockToken = await acquireLock(lockKey, 15000);
+    if (!lockToken) {
+        return res.status(200).json({
+            message: "The transaction is still in process"
+        });
+    }
 
     const session = await mongoose.startSession();
 
@@ -623,6 +646,11 @@ export async function createIntialFundTransaction(req, res) {
 
         await session.commitTransaction();
 
+        await Promise.all([
+            invalidateAccountCaches(fromuserAccount._id),
+            invalidateAccountCaches(touserAccount._id),
+        ]);
+
 
         // ====================================================
         // SUCCESS RESPONSE
@@ -658,10 +686,11 @@ export async function createIntialFundTransaction(req, res) {
     } finally {
 
         // ====================================================
-        // CLOSE SESSION
+        // CLOSE SESSION & RELEASE IDEMPOTENCY LOCK
         // ====================================================
 
         await session.endSession();
+        await releaseLock(lockKey, lockToken);
 
     }
 }

@@ -5,6 +5,7 @@ import {testemail} from "../services/email.service.js"
 import bcrypt from "bcryptjs"
 import tokenBlacklistModel from "../models/blacklist.model.js"
 import cookieParser from "cookie-parser"
+import { getRedisClient, hashToken, isRedisReady } from "../config/redis.js"
 
 dotenv.config()
 
@@ -119,9 +120,28 @@ export const userLogoutcontroller = async (req,res)=>{
     }
 
     res.clearCookie("token");
-    await tokenBlacklistModel.create({
-        token:token
-    })
+
+    let storedInRedis = false;
+    if (isRedisReady()) {
+        try {
+            const decoded = jwt.decode(token);
+            const nowSec = Math.floor(Date.now() / 1000);
+            const ttlSec = decoded?.exp ? Math.max(decoded.exp - nowSec, 1) : 60 * 60 * 24 * 3;
+            const client = getRedisClient();
+            await client.set(`bl:${hashToken(token)}`, "1", "EX", ttlSec);
+            storedInRedis = true;
+        } catch {
+            storedInRedis = false;
+        }
+    }
+
+    if (!storedInRedis || process.env.NODE_ENV === "test") {
+        await tokenBlacklistModel.updateOne(
+            { token },
+            { $setOnInsert: { token } },
+            { upsert: true }
+        );
+    }
 
     return res.status(200).json({
         message:"User logged out successfully"
