@@ -56,6 +56,22 @@ describe("Stage 2 (Pipeline Test) — Anti-Double-Spend Idempotency Pipeline", (
             status: "active",
             currency: "INR"
         });
+
+        // 3. Seed Sender with ₹1,000 so the dynamic overdraft check passes
+        const seedTx = await transaction_model.create({
+            toAccount: senderAccount._id,
+            ammount: 1000,
+            idempotencykey: "seed-alice-idempotency-test",
+            status: "completed"
+        });
+
+        await ledger.create({
+            account: senderAccount._id,
+            ammount: 1000,
+            transaction: seedTx._id,
+            type: "CREDIT",
+            category: "Transfer"
+        });
     });
 
     it("should process the first transfer and reject duplicate retries with the same idempotencyKey", async () => {
@@ -124,6 +140,60 @@ describe("Stage 2 (Pipeline Test) — Anti-Double-Spend Idempotency Pipeline", (
 
         expect(totalDebitsAfterRetry).toBe(1);
         expect(totalCreditsAfterRetry).toBe(1);
+    });
+
+    it("should return 200 (never 500) on concurrent duplicate idempotencyKey requests and execute exactly once", async () => {
+        const payload = {
+            fromAccount: senderAccount._id.toString(),
+            toAccount: receiverAccount._id.toString(),
+            ammount: 500,
+            idempotencyKey: "concurrent-replay-key-uuid-99999"
+        };
+
+        const requests = Array.from({ length: 10 }, () =>
+            request(app)
+                .post("/api/transaction")
+                .set("Authorization", `Bearer ${senderToken}`)
+                .send(payload)
+        );
+
+        const responses = await Promise.all(requests);
+
+        const created = responses.filter((r) => r.status === 201);
+        const replayed = responses.filter((r) => r.status === 200);
+        const errored = responses.filter((r) => r.status >= 500);
+
+        expect(errored.length).toBe(0);
+        expect(created.length).toBe(1);
+        expect(replayed.length).toBe(9);
+        for (const r of replayed) {
+            expect([
+                "The transaction is already completed",
+                "The transaction is still in process"
+            ]).toContain(r.body.message);
+        }
+
+        const txCount = await transaction_model.countDocuments({
+            idempotencykey: payload.idempotencyKey
+        });
+        expect(txCount).toBe(1);
+
+        const totalDebits = await ledger.countDocuments({
+            account: senderAccount._id,
+            type: "DEBIT"
+        });
+        const totalCredits = await ledger.countDocuments({
+            account: receiverAccount._id,
+            type: "CREDIT"
+        });
+        expect(totalDebits).toBe(1);
+        expect(totalCredits).toBe(1);
+
+        const refreshedSender = await Account.findById(senderAccount._id);
+        const refreshedReceiver = await Account.findById(receiverAccount._id);
+        expect(await refreshedSender.getBalance()).toBe(500);
+        expect(await refreshedReceiver.getBalance()).toBe(500);
+        expect(refreshedSender.version).toBe(1);
     });
 
 });

@@ -22,14 +22,20 @@ const accountSchema=new mongoose.Schema({
         required:[true, "currency is required"],
         default:"INR"
     },
+    // Monotonic counter incremented inside debit transactions to force MongoDB
+    // write-write conflicts and prevent concurrent overdrafts without storing balance.
+    version:{
+        type:Number,
+        default:0
+    },
 },{timestamps:true})
 
 accountSchema.index({user:1,status:1})
 
 //we dont save balance in database we use lesure for balance
 
-accountSchema.methods.getBalance=async function(){
-            const balanceData = await ledger.aggregate([
+accountSchema.methods.getBalance=async function(session = null){
+            const aggregation = ledger.aggregate([
             {
                 $match: {
                     account: this._id
@@ -69,6 +75,12 @@ accountSchema.methods.getBalance=async function(){
                 }
             }
         ])
+
+        if (session) {
+            aggregation.session(session)
+        }
+
+        const balanceData = await aggregation
 
         if(balanceData.length==0){
             return 0

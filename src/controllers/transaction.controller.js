@@ -5,6 +5,62 @@ import { transaction_mail } from "../services/email.service.js";
 import mongoose from "mongoose";
 import { acquireLock, invalidateAccountCaches, releaseLock } from "../config/redis.js";
 
+const MAX_TX_RETRIES = 25;
+
+function isTransientTransactionError(error) {
+    return Boolean(
+        error?.hasErrorLabel?.("TransientTransactionError") ||
+        error?.errorLabels?.includes?.("TransientTransactionError") ||
+        error?.code === 112
+    );
+}
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isIdempotencyDuplicateError(error) {
+    return Boolean(
+        error?.code === 11000 &&
+        (
+            error?.keyPattern?.idempotencykey ||
+            error?.keyValue?.idempotencykey ||
+            String(error?.message || "").includes("idempotencykey")
+        )
+    );
+}
+
+function respondForExistingTransaction(res, existingTransaction) {
+    if (existingTransaction.status === "completed") {
+        return res.status(200).json({
+            message: "The transaction is already completed",
+            transaction: existingTransaction
+        });
+    }
+
+    if (existingTransaction.status === "pending") {
+        return res.status(200).json({
+            message: "The transaction is still in process"
+        });
+    }
+
+    if (existingTransaction.status === "failed") {
+        return res.status(500).json({
+            message: "The transaction has failed"
+        });
+    }
+
+    if (existingTransaction.status === "reversed") {
+        return res.status(500).json({
+            message: "The transaction has been reversed"
+        });
+    }
+
+    return res.status(200).json({
+        message: "The transaction is still in process"
+    });
+}
+
 
 /**
  * ============================================================
@@ -115,38 +171,7 @@ export async function createTransaction(req, res) {
 
     // If a transaction with this idempotency key already exists
     if (existingTransaction) {
-
-        // Transaction already completed
-        if (existingTransaction.status === "completed") {
-            return res.status(200).json({
-                message: "The transaction is already completed",
-                transaction: existingTransaction
-            });
-        }
-
-
-        // Transaction is still pending
-        if (existingTransaction.status === "pending") {
-            return res.status(200).json({
-                message: "The transaction is still in process"
-            });
-        }
-
-
-        // Transaction failed
-        if (existingTransaction.status === "failed") {
-            return res.status(500).json({
-                message: "The transaction has failed"
-            });
-        }
-
-
-        // Transaction was reversed
-        if (existingTransaction.status === "reversed") {
-            return res.status(500).json({
-                message: "The transaction has been reversed"
-            });
-        }
+        return respondForExistingTransaction(res, existingTransaction);
     }
 
 
@@ -172,33 +197,15 @@ export async function createTransaction(req, res) {
 
 
     // ========================================================
-    // 5. CALCULATE SENDER BALANCE FROM LEDGER
+    // 5. ACQUIRE IDEMPOTENCY LOCK & START MONGODB SESSION
     // ========================================================
     //
-    // getBalance() calculates:
+    // Balance is calculated dynamically from the ledger INSIDE the
+    // MongoDB transaction right after incrementing the sender
+    // account's `version` counter. That forces concurrent debits
+    // on the same account to hit a WriteConflict and retry with a
+    // fresh snapshot instead of suffering from write skew.
     //
-    // total CREDIT - total DEBIT
-    //
-    // We don't store the balance directly inside Account.
-    //
-
-    const balance = await fromuserAccount.getBalance();
-
-
-    // Check whether sender has enough money
-    /*
-    if (balance < ammount) {
-        return res.status(400).json({
-            message: `Insufficient balance. Current balance: ${balance}, requested: ${ammount}`,
-            status: false
-        });
-    }
-    */
-
-
-    // ========================================================
-    // 6. START MONGODB SESSION
-    // ========================================================
 
     const lockKey = `lock:idem:${finalIdempotencyKey}`;
     const lockToken = await acquireLock(lockKey, 15000);
@@ -209,131 +216,227 @@ export async function createTransaction(req, res) {
     }
 
     const session = await mongoose.startSession();
-
+    let committedTransaction = null;
 
     try {
+        for (let attempt = 1; attempt <= MAX_TX_RETRIES; attempt++) {
+            try {
+                // On retry, re-check if a concurrent winner already committed this key
+                if (attempt > 1) {
+                    const existingOnRetry = await transaction_model.findOne({
+                        idempotencykey: finalIdempotencyKey
+                    });
+                    if (existingOnRetry) {
+                        return respondForExistingTransaction(res, existingOnRetry);
+                    }
+                }
 
-        // ====================================================
-        // 7. START MONGODB TRANSACTION
-        // ====================================================
-        //
-        // Everything between startTransaction() and
-        // commitTransaction() should succeed together.
-        //
-        // If something fails, abortTransaction() will roll
-        // everything back.
-        //
+                // ====================================================
+                // 6. START MONGODB TRANSACTION
+                // ====================================================
+                //
+                // Everything between startTransaction() and
+                // commitTransaction() should succeed together.
+                //
+                // If something fails, abortTransaction() will roll
+                // everything back.
+                //
 
-        session.startTransaction();
-
-
-        // ====================================================
-        // 8. CREATE TRANSACTION
-        // ====================================================
-        //
-        // Initially the transaction is PENDING.
-        //
-
-        const transaction = new transaction_model({
-
-            fromAccount: fromAccount,
-
-            toAccount: toAccount,
-
-            ammount: ammount,
-
-            idempotencykey: finalIdempotencyKey,
-
-            status: "pending"
-
-        });
+                session.startTransaction();
 
 
-        // Save transaction inside MongoDB transaction
-        await transaction.save({ session });
+                // ====================================================
+                // 7. BUMP SENDER VERSION COUNTER (SERIALIZE DEBITS)
+                // ====================================================
+                //
+                // Touching a shared counter on the sender's Account doc
+                // causes MongoDB to detect concurrent debits as a
+                // WriteConflict (code 112 / TransientTransactionError)
+                // without storing a duplicate balance field.
+                //
+
+                const lockResult = await Account.updateOne(
+                    { _id: fromuserAccount._id, status: "active" },
+                    { $inc: { version: 1 } },
+                    { session }
+                );
+
+                if (lockResult.matchedCount === 0) {
+                    await session.abortTransaction();
+                    return res.status(400).json({
+                        message: "Both accounts must be active",
+                        status: false
+                    });
+                }
 
 
-        // ====================================================
-        // 9. CREATE DEBIT LEDGER ENTRY
-        // ====================================================
-        //
-        // Money leaves the sender's account.
-        //
-        // Example:
-        //
-        // Sender: -₹500
-        //
+                // ====================================================
+                // 8. CALCULATE SENDER BALANCE DYNAMICALLY FROM LEDGER
+                // ====================================================
+                //
+                // Pass `session` so the aggregation reads from the
+                // transaction snapshot after acquiring the account lock.
+                //
 
-        const debitLedger = new ledger({
+                const balance = await fromuserAccount.getBalance(session);
 
-            account: fromAccount,
-
-            ammount: ammount,
-
-            transaction: transaction._id,
-
-            type: "DEBIT",
-
-            category: category || "Other"
-
-        });
+                if (balance < ammount) {
+                    await session.abortTransaction();
+                    return res.status(400).json({
+                        message: `Insufficient balance. Current balance: ${balance}, requested: ${ammount}`,
+                        status: false
+                    });
+                }
 
 
-        await debitLedger.save({ session });
+                // ====================================================
+                // 9. CREATE TRANSACTION
+                // ====================================================
+                //
+                // Initially the transaction is PENDING.
+                //
+
+                const transaction = new transaction_model({
+
+                    fromAccount: fromAccount,
+
+                    toAccount: toAccount,
+
+                    ammount: ammount,
+
+                    idempotencykey: finalIdempotencyKey,
+
+                    status: "pending"
+
+                });
 
 
-        // ====================================================
-        // 10. CREATE CREDIT LEDGER ENTRY
-        // ====================================================
-        //
-        // Money enters the receiver's account.
-        //
-        // Example:
-        //
-        // Receiver: +₹500
-        //
-
-        const creditLedger = new ledger({
-
-            account: toAccount,
-
-            ammount: ammount,
-
-            transaction: transaction._id,
-
-            type: "CREDIT",
-
-            category: "Transfer"
-
-        });
+                // Save transaction inside MongoDB transaction
+                await transaction.save({ session });
 
 
-        await creditLedger.save({ session });
+                // ====================================================
+                // 10. CREATE DEBIT LEDGER ENTRY
+                // ====================================================
+                //
+                // Money leaves the sender's account.
+                //
+                // Example:
+                //
+                // Sender: -₹500
+                //
+
+                const debitLedger = new ledger({
+
+                    account: fromAccount,
+
+                    ammount: ammount,
+
+                    transaction: transaction._id,
+
+                    type: "DEBIT",
+
+                    category: category || "Other"
+
+                });
 
 
-        // ====================================================
-        // 11. MARK TRANSACTION AS COMPLETED
-        // ====================================================
-
-        transaction.status = "completed";
-
-        await transaction.save({ session });
+                await debitLedger.save({ session });
 
 
-        // ====================================================
-        // 12. COMMIT TRANSACTION
-        // ====================================================
-        //
-        // At this point:
-        //
-        // Transaction ✓
-        // Debit ledger ✓
-        // Credit ledger ✓
-        //
-        // All three are committed together.
-        //
+                // ====================================================
+                // 11. CREATE CREDIT LEDGER ENTRY
+                // ====================================================
+                //
+                // Money enters the receiver's account.
+                //
+                // Example:
+                //
+                // Receiver: +₹500
+                //
 
-        await session.commitTransaction();
+                const creditLedger = new ledger({
+
+                    account: toAccount,
+
+                    ammount: ammount,
+
+                    transaction: transaction._id,
+
+                    type: "CREDIT",
+
+                    category: "Transfer"
+
+                });
+
+
+                await creditLedger.save({ session });
+
+
+                // ====================================================
+                // 12. MARK TRANSACTION AS COMPLETED
+                // ====================================================
+
+                transaction.status = "completed";
+
+                await transaction.save({ session });
+
+
+                // ====================================================
+                // 13. COMMIT TRANSACTION
+                // ====================================================
+                //
+                // At this point:
+                //
+                // Version bump ✓
+                // Transaction ✓
+                // Debit ledger ✓
+                // Credit ledger ✓
+                //
+                // All writes are committed together.
+                //
+
+                await session.commitTransaction();
+                committedTransaction = transaction;
+                break;
+
+            } catch (error) {
+                if (session.inTransaction()) {
+                    await session.abortTransaction();
+                }
+
+                if (isIdempotencyDuplicateError(error)) {
+                    const existing = await transaction_model.findOne({
+                        idempotencykey: finalIdempotencyKey
+                    });
+                    if (existing) {
+                        return respondForExistingTransaction(res, existing);
+                    }
+                    if (attempt < MAX_TX_RETRIES) {
+                        const backoffMs = Math.min(200, 10 * attempt) + Math.floor(Math.random() * 25);
+                        await sleep(backoffMs);
+                        continue;
+                    }
+                    return res.status(200).json({
+                        message: "The transaction is still in process"
+                    });
+                }
+
+                if (isTransientTransactionError(error) && attempt < MAX_TX_RETRIES) {
+                    const backoffMs = Math.min(200, 10 * attempt) + Math.floor(Math.random() * 25);
+                    await sleep(backoffMs);
+                    continue;
+                }
+
+                return res.status(500).json({
+
+                    message: "Transaction failed",
+
+                    error: error.message
+
+                });
+            }
+        }
 
         await Promise.all([
             invalidateAccountCaches(fromuserAccount._id),
@@ -342,12 +445,12 @@ export async function createTransaction(req, res) {
 
 
         // ====================================================
-        // 13. SEND EMAIL NOTIFICATIONS
+        // 14. SEND EMAIL NOTIFICATIONS
         // ====================================================
         //
         // IMPORTANT:
         // Emails are sent AFTER the database transaction has
-        // successfully committed.
+        // successfully committed (and outside the retry loop).
         //
         // We don't want to tell the user that money was sent
         // before the database confirms the transfer.
@@ -400,37 +503,9 @@ export async function createTransaction(req, res) {
 
             message: "Transaction completed successfully",
 
-            transaction: transaction
+            transaction: committedTransaction
 
         });
-
-
-    } catch (error) {
-
-        // ====================================================
-        // ROLLBACK TRANSACTION
-        // ====================================================
-        //
-        // If ANY operation above fails:
-        //
-        // Transaction
-        // Debit ledger
-        // Credit ledger
-        //
-        // are all rolled back.
-        //
-
-        await session.abortTransaction();
-
-
-        return res.status(500).json({
-
-            message: "Transaction failed",
-
-            error: error.message
-
-        });
-
 
     } finally {
 

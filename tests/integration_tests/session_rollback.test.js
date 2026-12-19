@@ -124,6 +124,21 @@ describe("Stage 2 (Pipeline Test) — MongoDB Client Session & ACID Rollback", (
         // 4. The catch block catches the error and executes session.abortTransaction().
         // 5. MongoDB completely undoes step 1 and step 2!
 
+        // Seed Sender with ₹1,000 so the transfer reaches the ledger write phase
+        const seedTx = await transaction_model.create({
+            toAccount: senderAccount._id,
+            ammount: 1000,
+            idempotencykey: "seed-alice-rollback-test",
+            status: "completed"
+        });
+        await ledger.create({
+            account: senderAccount._id,
+            ammount: 1000,
+            transaction: seedTx._id,
+            type: "CREDIT",
+            category: "Transfer"
+        });
+
         let callCount = 0;
         const originalSave = ledger.prototype.save;
         ledger.prototype.save = async function (options) {
@@ -152,14 +167,17 @@ describe("Stage 2 (Pipeline Test) — MongoDB Client Session & ACID Rollback", (
             expect(res.body.error).toContain("Simulated Database Oplog Crash");
 
             // CRITICAL ACID TEST:
-            // Even though transaction.save() and debitLedger.save() were executed,
-            // because session.abortTransaction() was called,
-            // MongoDB rolled them back completely!
+            // Even though the version bump, transaction.save(), and debitLedger.save()
+            // were executed, session.abortTransaction() rolled them all back completely!
             const totalTxInDB = await transaction_model.countDocuments();
             const totalLedgerInDB = await ledger.countDocuments();
+            const refreshedSender = await Account.findById(senderAccount._id);
 
-            expect(totalTxInDB).toBe(0);
-            expect(totalLedgerInDB).toBe(0);
+            // Only the initial seed transaction and seed ledger entry should remain
+            expect(totalTxInDB).toBe(1);
+            expect(totalLedgerInDB).toBe(1);
+            expect(refreshedSender.version).toBe(0);
+            expect(await refreshedSender.getBalance()).toBe(1000);
 
         } finally {
             // Restore original save method
