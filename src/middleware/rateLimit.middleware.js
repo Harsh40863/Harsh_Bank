@@ -71,20 +71,43 @@ function incrementMemoryBucket(key, ttlMs, fixedResetAtMs = null) {
   };
 }
 
-async function incrementCounter(key, ttlMs, fixedResetAtMs = null) {
-  // Ensure lazy init runs without blocking or throwing on boot (no rate-limit-redis SCRIPT LOAD crash)
-  getRedisClient();
+async function ensureRedisReady(timeoutMs = 1500) {
+  const client = getRedisClient();
+  if (!client) return false;
+  if (client.status === "ready") return true;
+  if (client.status === "end" || client.status === "close") return false;
 
-  if (isRedisReady()) {
-    try {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.off("ready", onReady);
+      client.off("error", onError);
+      resolve(ok);
+    };
+    const onReady = () => finish(true);
+    const onError = () => finish(false);
+    const timer = setTimeout(() => finish(client.status === "ready"), timeoutMs);
+    client.once("ready", onReady);
+    client.once("error", onError);
+  });
+}
+
+async function incrementCounter(key, ttlMs, fixedResetAtMs = null) {
+  // Wait briefly on serverless cold starts so even the first request counts in Redis
+  try {
+    const ready = isRedisReady() || (await ensureRedisReady(1500));
+    if (ready) {
       const client = getRedisClient();
       const result = await client.eval(INCR_WITH_EXPIRE_LUA, 1, key, String(ttlMs));
       const count = Number(result?.[0] ?? 1);
       const pttlMs = Math.max(1000, Number(result?.[1] ?? ttlMs));
       return { count, pttlMs };
-    } catch {
-      // Fall back cleanly to in-memory counter if Redis is transiently unreachable
     }
+  } catch {
+    // Fall back cleanly to in-memory counter if Redis is transiently unreachable
   }
 
   return incrementMemoryBucket(key, ttlMs, fixedResetAtMs);

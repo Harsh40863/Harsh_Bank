@@ -153,7 +153,7 @@ async def chat(request: ChatRequest):
         err_msg = str(e)
         if "rate_limited" in err_msg or "429" in err_msg or "Rate limit" in err_msg:
             return ChatResponse(
-                reply="⚠️ Mistral AI API Rate Limit exceeded. Please wait a moment before sending another message.",
+                reply="⚠️ AI API Rate Limit exceeded. Please wait a moment before sending another message.",
                 thread_id=thread_id,
             )
         elif "invalid_request_message_order" in err_msg or "400" in err_msg:

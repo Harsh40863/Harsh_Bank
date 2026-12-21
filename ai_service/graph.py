@@ -16,7 +16,6 @@ from dotenv import load_dotenv
 from langgraph.graph import StateGraph, MessagesState, START, END
 from langgraph.prebuilt import ToolNode
 from langgraph.checkpoint.memory import MemorySaver
-from langchain_mistralai import ChatMistralAI
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langsmith import traceable
 
@@ -99,12 +98,29 @@ class OrchestratorState(MessagesState):
 # LLM ENGINE & DOMAIN TOOL REGISTRY
 # ============================================================
 
-MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "open-mistral-nemo")
+def _create_llm():
+    groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_api_key:
+        from langchain_groq import ChatGroq
 
-llm = ChatMistralAI(
-    model=MISTRAL_MODEL,
-    temperature=0,
-)
+        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        print(f"✅ LLM provider: Groq ({groq_model})")
+        return ChatGroq(
+            model=groq_model,
+            temperature=0,
+        )
+
+    from langchain_mistralai import ChatMistralAI
+
+    mistral_model = os.getenv("MISTRAL_MODEL", "open-mistral-nemo")
+    print(f"ℹ️ LLM provider: Mistral ({mistral_model})")
+    return ChatMistralAI(
+        model=mistral_model,
+        temperature=0,
+    )
+
+
+llm = _create_llm()
 
 DOMAIN_TOOLS = {
     "analytics": [analyze_spending_tool],
