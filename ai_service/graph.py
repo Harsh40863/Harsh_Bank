@@ -103,7 +103,7 @@ def _create_llm():
     if groq_api_key:
         from langchain_groq import ChatGroq
 
-        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
         print(f"✅ LLM provider: Groq ({groq_model})")
         return ChatGroq(
             model=groq_model,
