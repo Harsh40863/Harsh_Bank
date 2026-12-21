@@ -132,7 +132,8 @@
                             </div>
                         </div>
 <!-- AI Chat Assistant Panel -->
-<div class="chat-panel glass-panel">
+<div class="split-resizer-y" id="sidebarResizerY" title="Drag to resize profile / AI split (double-click to reset)"><span></span></div>
+<div class="chat-panel glass-panel" id="chatPanel">
     <div class="chat-header">
         <div class="chat-header-info">
             <span class="chat-bot-icon">🤖</span>
@@ -141,6 +142,7 @@
                 <span class="chat-status">Multi-Agent System</span>
             </div>
         </div>
+        <button type="button" class="btn-icon-toggle" id="aiExpandBtn" title="Expand / Restore AI Chat">⤢</button>
     </div>
     <div class="divider"></div>
     <div class="chat-messages" id="chatMessages">
@@ -171,8 +173,11 @@
             <span>➤</span>
         </button>
     </form>
+    <div class="chat-resize-grip" id="chatResizeGrip" title="Drag up or down to resize AI chat (double-click to reset)"><span></span></div>
 </div>
                     </div>
+
+                    <div class="split-resizer-x" id="dashboardResizerX" title="Drag left or right to resize sidebar & AI panel (double-click to reset)"><span></span></div>
 
                     <!-- Main Dashboard Content Area -->
                     <div class="dashboard-main-area">
@@ -211,7 +216,7 @@
                         </div>
 
                         <!-- Bank Accounts Overview -->
-                        <div class="accounts-panel glass-panel">
+                        <div class="accounts-panel glass-panel" id="accountsPanel">
                             <div class="panel-header-action">
                                 <div>
                                     <h3>My Accounts</h3>
@@ -232,6 +237,8 @@
                                 </div>
                             </div>
                         </div>
+
+                        <div class="split-resizer-y" id="mainResizerY" title="Drag to resize Accounts / Transfer split (double-click to reset)"><span></span></div>
 
                         <!-- Fund Transfer Module -->
                         <div class="transfer-panel glass-panel" id="transferModulePanel">

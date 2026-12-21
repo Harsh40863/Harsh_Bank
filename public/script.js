@@ -10,6 +10,7 @@ const AI_SERVICE_URL = '/api/ai';
 document.addEventListener("DOMContentLoaded", () => {
     initApp();
     setupEventHandlers();
+    initResizablePartitions();
     generateIdempotencyKey();
 });
 
@@ -936,5 +937,177 @@ async function fetchUsersLoans() {
 
     } catch (error) {
         tbody.innerHTML = `<tr><td colspan="6" class="empty-table">Failed to load user records: ${error.message}</td></tr>`;
+    }
+}
+
+// ============================================================
+// RESIZABLE DASHBOARD PARTITIONS (Pointer Events + localStorage)
+// ============================================================
+function initResizablePartitions() {
+    const grid = document.querySelector(".dashboard-grid");
+    const profileCard = document.querySelector(".profile-card");
+    const chatPanel = document.getElementById("chatPanel");
+    const accountsPanel = document.getElementById("accountsPanel");
+    const resizerX = document.getElementById("dashboardResizerX");
+    const sidebarResizerY = document.getElementById("sidebarResizerY");
+    const mainResizerY = document.getElementById("mainResizerY");
+    const chatResizeGrip = document.getElementById("chatResizeGrip");
+    const aiExpandBtn = document.getElementById("aiExpandBtn");
+
+    if (!grid) return;
+
+    const STORAGE_KEY = "hb_layout_sizes_v1";
+    const loadSizes = () => {
+        try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); }
+        catch { return {}; }
+    };
+    const saveSizes = (patch) => {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...loadSizes(), ...patch }));
+        } catch { /* ignore quota errors */ }
+    };
+    const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+
+    // Restore persisted partition sizes
+    const saved = loadSizes();
+    if (saved.sidebarWidth) {
+        grid.style.setProperty("--sidebar-width", `${clamp(saved.sidebarWidth, 260, 760)}px`);
+    }
+    if (saved.chatHeight && chatPanel) {
+        chatPanel.style.setProperty("--chat-height", `${clamp(saved.chatHeight, 280, Math.round(window.innerHeight * 0.88))}px`);
+    }
+    if (saved.profileHeight && profileCard) {
+        profileCard.style.height = `${clamp(saved.profileHeight, 140, 520)}px`;
+        profileCard.style.overflow = "auto";
+    }
+    if (saved.accountsHeight && accountsPanel) {
+        accountsPanel.style.height = `${clamp(saved.accountsHeight, 180, 760)}px`;
+    }
+
+    function bindDrag(handle, axis, onStart, onMove, onReset) {
+        if (!handle) return;
+        handle.addEventListener("dblclick", () => onReset?.());
+        handle.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            handle.classList.add("is-dragging");
+            document.body.classList.add(axis === "x" ? "is-resizing-x" : "is-resizing-y");
+            const startState = onStart(e);
+            const move = (ev) => onMove(ev, startState);
+            const up = () => {
+                handle.classList.remove("is-dragging");
+                document.body.classList.remove("is-resizing-x", "is-resizing-y");
+                window.removeEventListener("pointermove", move);
+                window.removeEventListener("pointerup", up);
+            };
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerup", up);
+        });
+    }
+
+    // 1. Sidebar (Profile + AI) <-> Main Area width
+    bindDrag(
+        resizerX,
+        "x",
+        (e) => ({
+            startX: e.clientX,
+            startW: grid.querySelector(".dashboard-sidebar")?.getBoundingClientRect().width || 360,
+        }),
+        (ev, s) => {
+            const maxW = Math.min(760, Math.max(360, window.innerWidth - 360));
+            const nextW = clamp(Math.round(s.startW + (ev.clientX - s.startX)), 260, maxW);
+            grid.style.setProperty("--sidebar-width", `${nextW}px`);
+            saveSizes({ sidebarWidth: nextW });
+        },
+        () => {
+            grid.style.removeProperty("--sidebar-width");
+            saveSizes({ sidebarWidth: null });
+        }
+    );
+
+    // 2. Profile Card <-> AI Panel vertical split
+    bindDrag(
+        sidebarResizerY,
+        "y",
+        (e) => ({
+            startY: e.clientY,
+            startProfileH: profileCard?.getBoundingClientRect().height || 260,
+            startChatH: chatPanel?.getBoundingClientRect().height || 480,
+        }),
+        (ev, s) => {
+            if (!profileCard || !chatPanel) return;
+            const dy = ev.clientY - s.startY;
+            const nextProfileH = clamp(Math.round(s.startProfileH + dy), 140, 520);
+            const appliedDy = nextProfileH - s.startProfileH;
+            const nextChatH = clamp(Math.round(s.startChatH - appliedDy), 280, Math.round(window.innerHeight * 0.88));
+            profileCard.style.height = `${nextProfileH}px`;
+            profileCard.style.overflow = "auto";
+            chatPanel.style.setProperty("--chat-height", `${nextChatH}px`);
+            saveSizes({ profileHeight: nextProfileH, chatHeight: nextChatH });
+        },
+        () => {
+            if (profileCard) {
+                profileCard.style.height = "";
+                profileCard.style.overflow = "";
+            }
+            if (chatPanel) chatPanel.style.removeProperty("--chat-height");
+            saveSizes({ profileHeight: null, chatHeight: null });
+        }
+    );
+
+    // 3. Bottom grip directly on HarshBot AI panel (grow/shrink freely)
+    bindDrag(
+        chatResizeGrip,
+        "y",
+        (e) => ({
+            startY: e.clientY,
+            startChatH: chatPanel?.getBoundingClientRect().height || 480,
+        }),
+        (ev, s) => {
+            if (!chatPanel || chatPanel.classList.contains("is-expanded")) return;
+            const nextChatH = clamp(Math.round(s.startChatH + (ev.clientY - s.startY)), 280, Math.round(window.innerHeight * 0.88));
+            chatPanel.style.setProperty("--chat-height", `${nextChatH}px`);
+            saveSizes({ chatHeight: nextChatH });
+        },
+        () => {
+            if (chatPanel) chatPanel.style.removeProperty("--chat-height");
+            saveSizes({ chatHeight: null });
+        }
+    );
+
+    // 4. My Accounts <-> Transfer Money vertical split
+    bindDrag(
+        mainResizerY,
+        "y",
+        (e) => ({
+            startY: e.clientY,
+            startH: accountsPanel?.getBoundingClientRect().height || 260,
+        }),
+        (ev, s) => {
+            if (!accountsPanel) return;
+            const nextH = clamp(Math.round(s.startH + (ev.clientY - s.startY)), 180, 760);
+            accountsPanel.style.height = `${nextH}px`;
+            saveSizes({ accountsHeight: nextH });
+        },
+        () => {
+            if (accountsPanel) accountsPanel.style.height = "";
+            saveSizes({ accountsHeight: null });
+        }
+    );
+
+    // 5. One-click Expand / Restore for HarshBot AI
+    if (aiExpandBtn && chatPanel) {
+        aiExpandBtn.addEventListener("click", () => {
+            const expanded = chatPanel.classList.toggle("is-expanded");
+            aiExpandBtn.textContent = expanded ? "⤡" : "⤢";
+            aiExpandBtn.title = expanded ? "Restore AI Chat size" : "Expand AI Chat";
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && chatPanel.classList.contains("is-expanded")) {
+                chatPanel.classList.remove("is-expanded");
+                aiExpandBtn.textContent = "⤢";
+                aiExpandBtn.title = "Expand AI Chat";
+            }
+        });
     }
 }

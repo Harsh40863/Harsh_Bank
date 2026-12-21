@@ -186,7 +186,7 @@ def mcp_add_expense_tool(amount: float, category: str, date: str = "", subcatego
             if account_id:
                 payload["accountId"] = account_id
 
-            with httpx.Client(timeout=10.0) as client:
+            with httpx.Client(timeout=15.0) as client:
                 resp = client.post(
                     f"{get_express_api_url()}/api/expenses",
                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -195,10 +195,12 @@ def mcp_add_expense_tool(amount: float, category: str, date: str = "", subcatego
                 if resp.status_code in (200, 201):
                     data = resp.json()
                     exp = data.get("expense", {})
-                    try:
-                        mcp_client.add_user_expense(account_id=account_id, amount=amount, category=category, date=date, subcategory=subcategory, note=note)
-                    except Exception:
-                        pass
+                    # MongoDB is the primary source of truth; only mirror to remote Render MCP if explicitly opted in
+                    if os.getenv("ENABLE_MCP_EXPENSE_MIRROR", "").lower() == "true":
+                        try:
+                            mcp_client.add_user_expense(account_id=account_id, amount=amount, category=category, date=date, subcategory=subcategory, note=note)
+                        except Exception:
+                            pass
                     return f"Expense of ₹{amount} under '{category}' successfully recorded in your database (ID: {exp.get('id', '')})."
                 return f"Error recording expense: {resp.status_code} — {resp.text}"
         except Exception as e:
