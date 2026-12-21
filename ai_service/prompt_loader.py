@@ -118,6 +118,25 @@ def classify_domains(messages: list, underwriter_ran: bool = False) -> list[str]
     return []
 
 
+def to_conversational_messages(messages: list) -> list:
+    """
+    Strip ToolMessages and tool_calls so messages can safely be sent to an LLM
+    with no tools bound (or across agents with different tool schemas) without
+    triggering provider 400 message-sequence validation errors.
+    """
+    clean: list = []
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            clean.append(msg)
+        elif isinstance(msg, AIMessage):
+            if getattr(msg, "tool_calls", None):
+                if msg.content:
+                    clean.append(AIMessage(content=msg.content))
+            elif msg.content:
+                clean.append(AIMessage(content=msg.content))
+    return clean
+
+
 def trim_conversation(messages: list, max_messages: int = 16) -> list:
     """Keep the most recent messages while starting cleanly on a HumanMessage."""
     if len(messages) <= max_messages:

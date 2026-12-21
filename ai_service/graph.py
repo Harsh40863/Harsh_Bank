@@ -19,7 +19,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langsmith import traceable
 
-from prompt_loader import build_teller_context, load_prompt
+from prompt_loader import build_teller_context, load_prompt, to_conversational_messages
 from tools import (
     analyze_spending_tool,
     check_loan_tool,
@@ -181,6 +181,11 @@ def teller_node(state: OrchestratorState):
     # After underwriter finishes, Teller only needs to summarize (no tools needed)
     if underwriter_ran:
         selected_tools = []
+        trimmed_messages = to_conversational_messages(trimmed_messages)
+
+    # Also sanitize history if this turn binds zero tools (strict Groq/OpenAI API validation)
+    if not selected_tools:
+        trimmed_messages = to_conversational_messages(trimmed_messages)
 
     teller = build_teller(system_prompt=system_prompt, tools=selected_tools)
     result = teller.invoke({"messages": trimmed_messages})
@@ -193,29 +198,44 @@ def underwriter_node(state: OrchestratorState):
     """Underwriter agent node — evaluates loan eligibility and auto-executes."""
     underwriter = build_underwriter(state.get("account_id", ""))
 
+    # Extract only the latest customer request (never pass Teller's raw tool_calls/ToolMessages)
+    last_user_text = ""
+    for msg in reversed(state["messages"]):
+        if isinstance(msg, HumanMessage) and isinstance(msg.content, str):
+            last_user_text = msg.content
+            break
+
     activation = HumanMessage(
         content=(
             f"A loan evaluation has been requested for account "
-            f"{state.get('account_id', '')}. Proceed with eligibility "
-            f"check and, if qualified, automatic disbursement."
+            f"{state.get('account_id', '')}. Customer request: {last_user_text!r}. "
+            f"Proceed with check_loan_tool and, if qualified, execute automatic disbursement."
         )
     )
-    # Underwriter only needs recent context + activation instruction
-    recent = state["messages"][-4:]
-    messages_for_underwriter = recent + [activation]
+    messages_for_underwriter = [activation]
 
     result = underwriter.invoke({"messages": messages_for_underwriter})
     new_messages = result["messages"][len(messages_for_underwriter):]
 
+    # Extract the underwriter's final text summary cleanly so Teller receives no foreign tool_calls
+    underwriter_summary = ""
+    for msg in reversed(new_messages):
+        if isinstance(msg, AIMessage) and msg.content and not getattr(msg, "tool_calls", None):
+            underwriter_summary = msg.content
+            break
+
+    if not underwriter_summary:
+        underwriter_summary = "Loan evaluation completed, but no summary text was returned."
+
     instruction = HumanMessage(
         content=(
-            "The loan underwriter has completed the evaluation. "
-            "Please summarize the result and details for the customer."
+            f"The loan underwriter has completed the evaluation with this exact result:\n\n"
+            f"{underwriter_summary}\n\n"
+            f"Please summarize this result clearly and accurately for the customer."
         )
     )
-    new_messages.append(instruction)
 
-    return {"messages": new_messages, "underwriter_ran": True}
+    return {"messages": [instruction], "underwriter_ran": True}
 
 
 # ============================================================
