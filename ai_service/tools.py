@@ -40,6 +40,11 @@ SYSTEM_USER_TOKEN = os.getenv("SYSTEM_USER_TOKEN", "")
 
 current_user_token = contextvars.ContextVar("current_user_token", default="")
 current_account_id = contextvars.ContextVar("current_account_id", default="")
+current_express_api_url = contextvars.ContextVar("current_express_api_url", default=EXPRESS_API_URL)
+
+
+def get_express_api_url() -> str:
+    return (current_express_api_url.get() or EXPRESS_API_URL).rstrip("/")
 
 
 # ============================================================
@@ -55,7 +60,7 @@ def analyze_spending_tool(account_id: str) -> str:
     token = current_user_token.get()
     with httpx.Client(timeout=15.0) as client:
         response = client.get(
-            f"{EXPRESS_API_URL}/api/accounts/{account_id}/analytics",
+            f"{get_express_api_url()}/api/accounts/{account_id}/analytics",
             headers={"Authorization": f"Bearer {token}"},
         )
         if response.status_code == 200:
@@ -76,7 +81,7 @@ def check_loan_tool(account_id: str) -> str:
     token = current_user_token.get()
     with httpx.Client(timeout=15.0) as client:
         response = client.get(
-            f"{EXPRESS_API_URL}/api/accounts/{account_id}/loan-eligibility",
+            f"{get_express_api_url()}/api/accounts/{account_id}/loan-eligibility",
             headers={"Authorization": f"Bearer {token}"},
         )
         if response.status_code == 200:
@@ -95,7 +100,7 @@ def get_system_user_token() -> str:
     try:
         with httpx.Client(timeout=10.0) as client:
             resp = client.post(
-                f"{EXPRESS_API_URL}/api/auth/login",
+                f"{get_express_api_url()}/api/auth/login",
                 json={"email": "bank@harshbank.com", "password": "bankpassword"}
             )
             if resp.status_code == 200:
@@ -115,7 +120,7 @@ def execute_loan_transfer_tool(account_id: str, amount: int) -> str:
     token = get_system_user_token()
     with httpx.Client(timeout=15.0) as client:
         response = client.post(
-            f"{EXPRESS_API_URL}/api/transaction/system/initial-fund",
+            f"{get_express_api_url()}/api/transaction/system/initial-fund",
             headers={
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
@@ -183,7 +188,7 @@ def mcp_add_expense_tool(amount: float, category: str, date: str = "", subcatego
 
             with httpx.Client(timeout=10.0) as client:
                 resp = client.post(
-                    f"{EXPRESS_API_URL}/api/expenses",
+                    f"{get_express_api_url()}/api/expenses",
                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                     json=payload
                 )
@@ -230,7 +235,7 @@ def mcp_list_expenses_tool(start_date: str = "", end_date: str = "") -> str:
 
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
-                    f"{EXPRESS_API_URL}/api/expenses",
+                    f"{get_express_api_url()}/api/expenses",
                     headers={"Authorization": f"Bearer {token}"},
                     params=params
                 )
@@ -262,7 +267,7 @@ def mcp_get_expenses_by_category_tool(category: str) -> str:
         try:
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
-                    f"{EXPRESS_API_URL}/api/expenses",
+                    f"{get_express_api_url()}/api/expenses",
                     headers={"Authorization": f"Bearer {token}"},
                     params={"category": category}
                 )
@@ -294,7 +299,7 @@ def mcp_get_total_expenses_tool() -> str:
         try:
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
-                    f"{EXPRESS_API_URL}/api/expenses/summary",
+                    f"{get_express_api_url()}/api/expenses/summary",
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 if resp.status_code == 200:
@@ -321,7 +326,7 @@ def mcp_get_category_summary_tool() -> str:
         try:
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
-                    f"{EXPRESS_API_URL}/api/expenses/summary",
+                    f"{get_express_api_url()}/api/expenses/summary",
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 if resp.status_code == 200:
@@ -360,7 +365,7 @@ def mcp_summarize_expenses_tool(start_date: str = "", end_date: str = "", catego
 
             with httpx.Client(timeout=10.0) as client:
                 resp = client.get(
-                    f"{EXPRESS_API_URL}/api/expenses/summary",
+                    f"{get_express_api_url()}/api/expenses/summary",
                     headers={"Authorization": f"Bearer {token}"},
                     params=params
                 )
@@ -398,7 +403,7 @@ def mcp_delete_expense_tool(expense_id: str) -> str:
         try:
             with httpx.Client(timeout=10.0) as client:
                 resp = client.delete(
-                    f"{EXPRESS_API_URL}/api/expenses/{expense_id}",
+                    f"{get_express_api_url()}/api/expenses/{expense_id}",
                     headers={"Authorization": f"Bearer {token}"}
                 )
                 if resp.status_code == 200:

@@ -29,15 +29,7 @@
           "maxDuration": 60,
           "excludeFiles": "{.venv/**,__pycache__/**,streamlit_app.py,requirements-streamlit.txt}"
         }
-      },
-      "bindings": [
-        {
-          "type": "service",
-          "service": "backend",
-          "format": "url",
-          "env": "EXPRESS_API_URL"
-        }
-      ]
+      }
     }
   },
   "rewrites": [

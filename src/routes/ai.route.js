@@ -66,11 +66,19 @@ aiRouter.post(
       }));
     }
 
+    // Pass the backend URL dynamically per request (avoids circular Vercel service bindings)
+    const expressApiUrl =
+      process.env.EXPRESS_API_URL ||
+      (process.env.VERCEL_URL
+        ? `https://${process.env.VERCEL_URL}`
+        : `${req.protocol}://${req.get("host")}`);
+
     const response = await fetch(`${aiUrl}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...req.body,
+        express_api_url: expressApiUrl,
         ...(history.length > 0 ? { history } : {}),
       }),
     });

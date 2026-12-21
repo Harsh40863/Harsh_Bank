@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 import graph as graph_module
 from mcp_client import MCP_SERVERS, get_mcp_client, mcp_client
-from tools import current_account_id, current_user_token
+from tools import current_account_id, current_express_api_url, current_user_token
 
 load_dotenv()
 
@@ -66,6 +66,7 @@ class ChatRequest(BaseModel):
     thread_id: str | None = None
     token: str  # User's JWT for Express API calls
     history: list[HistoryMessage] | None = None  # Optional MongoDB rehydration if Redis TTL expired
+    express_api_url: str | None = None  # Caller backend URL (avoids circular service bindings on Vercel)
 
 
 class ChatResponse(BaseModel):
@@ -115,6 +116,8 @@ async def chat(request: ChatRequest):
 
     current_user_token.set(request.token)
     current_account_id.set(request.account_id)
+    if request.express_api_url and request.express_api_url.startswith(("http://", "https://")):
+        current_express_api_url.set(request.express_api_url.rstrip("/"))
 
     config = {"configurable": {"thread_id": thread_id}}
     active_graph = getattr(app.state, "banking_graph", graph_module.banking_graph)
