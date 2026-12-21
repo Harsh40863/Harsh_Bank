@@ -66,11 +66,11 @@ aiRouter.post(
       }));
     }
 
-    // Pass the backend URL dynamically per request (avoids circular Vercel service bindings)
+    // Use the public production URL (not deployment-specific VERCEL_URL, which Vercel Authentication protects with 302)
     const expressApiUrl =
       process.env.EXPRESS_API_URL ||
-      (process.env.VERCEL_URL
-        ? `https://${process.env.VERCEL_URL}`
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
         : `${req.protocol}://${req.get("host")}`);
 
     const response = await fetch(`${aiUrl}/chat`, {
