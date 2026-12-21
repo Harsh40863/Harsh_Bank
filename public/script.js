@@ -128,9 +128,10 @@ async function initApp() {
     
     const savedUser = localStorage.getItem("banking_user");
     if (savedUser) {
+        showAuthLoading();
         try {
             currentUser = JSON.parse(savedUser);
-            // Fetch accounts to check if user token is still valid
+            // Fetch accounts so backend authmiddleware verifies JWT + Redis blacklist before revealing dashboard
             await fetchUserAccounts();
             showDashboard();
         } catch (err) {
@@ -187,13 +188,25 @@ function clearLocalSession() {
     showAuth();
 }
 
+function showAuthLoading() {
+    const loader = document.getElementById("authLoadingView");
+    if (loader) loader.classList.add("active");
+    document.getElementById("authView").classList.remove("active");
+    document.getElementById("dashboardView").classList.remove("active");
+    document.getElementById("userProfileNav").style.display = "none";
+}
+
 function showAuth() {
+    const loader = document.getElementById("authLoadingView");
+    if (loader) loader.classList.remove("active");
     document.getElementById("authView").classList.add("active");
     document.getElementById("dashboardView").classList.remove("active");
     document.getElementById("userProfileNav").style.display = "none";
 }
 
 function showDashboard() {
+    const loader = document.getElementById("authLoadingView");
+    if (loader) loader.classList.remove("active");
     document.getElementById("authView").classList.remove("active");
     document.getElementById("dashboardView").classList.add("active");
     document.getElementById("userProfileNav").style.display = "flex";

@@ -226,6 +226,43 @@ body {
 }
 
 /* Auth Card View */
+#authLoadingView {
+    display: none;
+    align-self: center;
+    width: 100%;
+    max-width: 360px;
+    margin-top: 100px;
+}
+
+#authLoadingView.active {
+    display: block;
+}
+
+.auth-loading-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 40px 28px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.95rem;
+}
+
+.auth-loading-spinner {
+    width: 34px;
+    height: 34px;
+    border: 3px solid rgba(255, 255, 255, 0.14);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+    animation: authSpin 0.75s linear infinite;
+}
+
+@keyframes authSpin {
+    to { transform: rotate(360deg); }
+}
+
 #authView {
     display: none;
     align-self: center;

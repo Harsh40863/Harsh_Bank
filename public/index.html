@@ -41,8 +41,16 @@
             <!-- Alert Messages Container -->
             <div id="toastContainer" class="toast-container"></div>
 
+            <!-- View 0: Session Verification Loader (prevents login/dashboard flash) -->
+            <section id="authLoadingView" class="view-panel">
+                <div class="auth-loading-card glass-panel">
+                    <div class="auth-loading-spinner"></div>
+                    <p>Verifying your session…</p>
+                </div>
+            </section>
+
             <!-- View 1: Auth View (Sign In / Sign Up) -->
-            <section id="authView" class="view-panel active">
+            <section id="authView" class="view-panel">
                 <div class="auth-card glass-panel">
                     <div class="auth-tabs">
                         <button class="auth-tab active" id="tabSignIn">Sign In</button>
