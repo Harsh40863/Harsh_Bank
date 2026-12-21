@@ -2,7 +2,11 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import ChatMessage from "../models/chatMessage.model.js";
 import { authmiddleware } from "../middleware/auth.middleware.js";
-import { aiChatLimiter } from "../middleware/rateLimit.middleware.js";
+import {
+  aiChatLimiter,
+  aiDailyIpLimiter,
+  aiDailyGlobalLimiter,
+} from "../middleware/rateLimit.middleware.js";
 
 export const aiRouter = express.Router();
 
@@ -33,7 +37,12 @@ function normalizeThreadId(userId, rawThreadId) {
  * Proxies to FastAPI ai_service (which uses Redis for active LangGraph state)
  * and persists clean transcripts in MongoDB (Option A).
  */
-aiRouter.post("/chat", aiChatLimiter, async (req, res) => {
+aiRouter.post(
+  "/chat",
+  aiChatLimiter,
+  aiDailyIpLimiter,
+  aiDailyGlobalLimiter,
+  async (req, res) => {
   try {
     const aiUrl = process.env.AI_SERVICE_URL || "http://localhost:8000";
     const userId = resolveUserId(req);
